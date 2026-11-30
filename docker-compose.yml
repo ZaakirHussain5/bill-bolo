@@ -1,0 +1,51 @@
+# One public port. `web` builds the Vite app; `api` is FastAPI on 8080
+# and serves that build plus the SQLite API. No API keys required.
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    volumes:
+      - webdist:/shared
+    healthcheck:
+      test: ["CMD", "sh", "-c", "test -f /shared/index.html"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+      start_period: 15s
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      STT_PROVIDER: ${STT_PROVIDER:-}
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      STT_MODEL: ${STT_MODEL:-}
+      UPI_VPA: ${UPI_VPA:-billbolo@upi}
+      UPI_PAYEE_NAME: ${UPI_PAYEE_NAME:-Bill Bolo}
+      DATABASE_PATH: /data/billbolo.db
+      STATIC_DIR: /app/static
+    volumes:
+      - webdist:/app/static:ro
+      - billdata:/data
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  webdist:
+  billdata:

@@ -1,0 +1,333 @@
+"""Bill Bolo API. Also serves the built frontend on the same port."""
+
+from __future__ import annotations
+
+import logging
+from decimal import Decimal
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.billing import (
+    add_known,
+    apply_parsed,
+    create_catalogue_item,
+    get_active_bill,
+    get_or_create_active,
+    parsed_for_json,
+    serialize_bill,
+    start_new_bill,
+    summarize_bill,
+)
+from app.config import public_config, static_dir, stt_provider
+from app.db import get_db, init_db
+from app.gst import D
+from app.llm import parse_utterance
+from app.models import Bill, Item
+from app.parser import canonical_unit
+from app.stt import transcribe
+
+log = logging.getLogger("billbolo")
+logging.basicConfig(level=logging.INFO)
+
+ALLOWED_UNITS = {"kg", "g", "l", "ml", "packet", "piece", "dozen"}
+ALLOWED_GST = {"0", "5", "12", "18"}
+
+
+class UtteranceIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class ChooseIn(BaseModel):
+    item_id: int
+    qty: str = "1"
+    unit: str | None = None
+    heard: str = ""
+
+
+class ItemIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    name_hi: str = ""
+    aliases: list[str] = []
+    unit: str
+    price: str
+    gst_rate: str
+    category: str = "other"
+
+
+class NewItemOnBill(ItemIn):
+    qty: str = "1"
+    heard: str = ""
+
+
+def _check_money(price: str, gst_rate: str, unit: str) -> str:
+    unit_c = canonical_unit(unit) or unit
+    if unit_c not in ALLOWED_UNITS:
+        raise HTTPException(400, "Unit must be kg, g, l, packet, piece, or darjan")
+    try:
+        amount = D(price)
+        rate = D(gst_rate)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, "Price and GST must be numbers") from exc
+    if amount <= 0:
+        raise HTTPException(400, "Price must be more than zero")
+    rate_s = str(int(rate)) if rate == rate.to_integral() else ""
+    if rate_s not in ALLOWED_GST:
+        raise HTTPException(400, "GST rate must be 0, 5, 12, or 18")
+    return unit_c
+
+
+def _item_dict(item: Item) -> dict:
+    import json
+
+    try:
+        aliases = json.loads(item.aliases or "[]")
+    except json.JSONDecodeError:
+        aliases = []
+    return {
+        "id": item.id,
+        "slug": item.slug,
+        "name": item.name,
+        "name_hi": item.name_hi,
+        "aliases": aliases,
+        "unit": item.unit,
+        "price": item.price,
+        "gst_rate": item.gst_rate,
+        "category": item.category,
+    }
+
+
+def create_app() -> FastAPI:
+    init_db()
+    app = FastAPI(title="Bill Bolo", version="1.0.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True}
+
+    @app.get("/api/config")
+    def config():
+        return public_config()
+
+    @app.get("/api/catalogue")
+    def list_catalogue(db: Session = Depends(get_db)):
+        rows = db.scalars(select(Item).where(Item.active == 1)).all()
+        rank = {
+            "staples": 0,
+            "dairy": 1,
+            "fresh": 2,
+            "spices": 3,
+            "snacks": 4,
+            "drinks": 5,
+            "household": 6,
+            "other": 7,
+        }
+        rows.sort(key=lambda item: (rank.get(item.category, 9), item.name))
+        return [_item_dict(item) for item in rows]
+
+    @app.post("/api/catalogue")
+    def create_item(body: ItemIn, db: Session = Depends(get_db)):
+        unit = _check_money(body.price, body.gst_rate, body.unit)
+        item = create_catalogue_item(
+            db,
+            name=body.name,
+            name_hi=body.name_hi,
+            aliases=body.aliases,
+            unit=unit,
+            price=body.price,
+            gst_rate=body.gst_rate,
+            category=body.category,
+        )
+        db.commit()
+        db.refresh(item)
+        return _item_dict(item)
+
+    @app.put("/api/catalogue/{item_id}")
+    def update_item(item_id: int, body: ItemIn, db: Session = Depends(get_db)):
+        item = db.get(Item, item_id)
+        if item is None or not item.active:
+            raise HTTPException(404, "Item not found")
+        unit = _check_money(body.price, body.gst_rate, body.unit)
+        import json
+
+        aliases = []
+        for alias in body.aliases:
+            alias = alias.strip()
+            if alias and alias not in aliases:
+                aliases.append(alias)
+        if body.name not in aliases:
+            aliases.insert(0, body.name)
+        item.name = body.name.strip()
+        item.name_hi = (body.name_hi or "").strip()
+        item.aliases = json.dumps(aliases, ensure_ascii=False)
+        item.unit = unit
+        item.price = f"{D(body.price):.2f}"
+        item.gst_rate = str(int(D(body.gst_rate)))
+        item.category = body.category or "other"
+        db.commit()
+        db.refresh(item)
+        return _item_dict(item)
+
+    @app.delete("/api/catalogue/{item_id}")
+    def archive_item(item_id: int, db: Session = Depends(get_db)):
+        item = db.get(Item, item_id)
+        if item is None:
+            raise HTTPException(404, "Item not found")
+        item.active = 0
+        db.commit()
+        return {"ok": True}
+
+    @app.get("/api/bill")
+    def current_bill(db: Session = Depends(get_db)):
+        bill = get_or_create_active(db)
+        return serialize_bill(bill)
+
+    @app.post("/api/bill/utterance")
+    def utterance(body: UtteranceIn, db: Session = Depends(get_db)):
+        bill = get_or_create_active(db)
+        parsed, parser_name = parse_utterance(body.text, db)
+        result = apply_parsed(db, bill, parsed)
+        db.commit()
+        db.refresh(result["bill"])
+        return {
+            "transcript": body.text,
+            "parsed": parsed_for_json(parsed),
+            "parser": parser_name,
+            "effects": result["effects"],
+            "speech": result["speech"],
+            "bill": serialize_bill(result["bill"]),
+        }
+
+    @app.post("/api/bill/choose")
+    def choose(body: ChooseIn, db: Session = Depends(get_db)):
+        bill = get_or_create_active(db)
+        item = db.get(Item, body.item_id)
+        if item is None or not item.active:
+            raise HTTPException(404, "Item not found")
+        try:
+            qty = D(body.qty)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, "Quantity must be a number") from exc
+        if qty <= 0:
+            raise HTTPException(400, "Quantity must be more than zero")
+        add_known(db, bill, item, qty, canonical_unit(body.unit) if body.unit else None, body.heard)
+        db.refresh(bill)
+        return serialize_bill(bill)
+
+    @app.post("/api/bill/add-new")
+    def add_new(body: NewItemOnBill, db: Session = Depends(get_db)):
+        bill = get_or_create_active(db)
+        unit = _check_money(body.price, body.gst_rate, body.unit)
+        try:
+            qty = D(body.qty)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, "Quantity must be a number") from exc
+        item = create_catalogue_item(
+            db,
+            name=body.name,
+            name_hi=body.name_hi,
+            aliases=body.aliases or [body.name],
+            unit=unit,
+            price=body.price,
+            gst_rate=body.gst_rate,
+            category=body.category,
+        )
+        add_known(db, bill, item, qty, None, body.heard or body.name)
+        db.refresh(bill)
+        return serialize_bill(bill)
+
+    @app.delete("/api/bill/lines/{line_id}")
+    def delete_line(line_id: int, db: Session = Depends(get_db)):
+        bill = get_or_create_active(db)
+        line = next((row for row in bill.lines if row.id == line_id), None)
+        if line is None:
+            raise HTTPException(404, "Line not found")
+        db.delete(line)
+        db.commit()
+        db.refresh(bill)
+        return serialize_bill(bill)
+
+    @app.post("/api/bill/new")
+    def new_bill(db: Session = Depends(get_db)):
+        bill = start_new_bill(db)
+        db.commit()
+        db.refresh(bill)
+        return serialize_bill(bill)
+
+    @app.get("/api/bills")
+    def list_bills(db: Session = Depends(get_db)):
+        active = get_active_bill(db)
+        active_id = active.id if active else None
+        rows = db.scalars(select(Bill).order_by(Bill.id.desc())).all()
+        out = []
+        for bill in rows:
+            if not bill.lines:
+                continue
+            out.append(summarize_bill(bill, active_id))
+        return out
+
+    @app.get("/api/bills/{bill_id}")
+    def get_bill(bill_id: int, db: Session = Depends(get_db)):
+        bill = db.get(Bill, bill_id)
+        if bill is None:
+            raise HTTPException(404, "Bill not found")
+        return serialize_bill(bill)
+
+    @app.post("/api/bills/{bill_id}/reopen")
+    def reopen(bill_id: int, db: Session = Depends(get_db)):
+        from app.billing import _set_setting
+
+        bill = db.get(Bill, bill_id)
+        if bill is None:
+            raise HTTPException(404, "Bill not found")
+        bill.status = "open"
+        _set_setting(db, "active_bill_id", str(bill.id))
+        db.commit()
+        db.refresh(bill)
+        return serialize_bill(bill)
+
+    @app.post("/api/stt")
+    async def stt(file: UploadFile = File(...), db: Session = Depends(get_db)):
+        if stt_provider() == "browser":
+            raise HTTPException(400, "This setup uses the browser microphone. Type, or dictate into the box.")
+        audio = await file.read()
+        if not audio:
+            raise HTTPException(400, "Empty audio")
+        if len(audio) > 8_000_000:
+            raise HTTPException(400, "Audio is too long")
+        try:
+            text = transcribe(audio, file.filename or "audio.webm", file.content_type, db)
+        except RuntimeError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return {"text": text, "provider": stt_provider()}
+
+    directory = _static_path()
+    if directory is not None:
+        app.mount("/", StaticFiles(directory=directory, html=True), name="static")
+    return app
+
+
+def _static_path() -> Path | None:
+    configured = static_dir()
+    candidates = []
+    if configured:
+        candidates.append(Path(configured))
+    candidates.append(Path(__file__).resolve().parents[2] / "frontend" / "dist")
+    for path in candidates:
+        if (path / "index.html").is_file():
+            return path
+    return None
+
+
+app = create_app()

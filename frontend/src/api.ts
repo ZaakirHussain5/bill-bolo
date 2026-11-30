@@ -1,0 +1,58 @@
+import type { AppConfig, Bill, BillSummary, CatalogueItem, UtteranceResult } from "./types";
+
+async function parseError(res: Response): Promise<string> {
+  try {
+    const body = await res.json();
+    if (typeof body?.detail === "string") return body.detail;
+  } catch {
+    /* ignore */
+  }
+  return "Kuch gadbad ho gayi. Dobara koshish karein.";
+}
+
+async function send<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, init);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json() as Promise<T>;
+}
+
+function json(method: string, body: unknown): RequestInit {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+export const api = {
+  config: () => send<AppConfig>("/api/config"),
+  bill: () => send<Bill>("/api/bill"),
+  say: (text: string) => send<UtteranceResult>("/api/bill/utterance", json("POST", { text })),
+  choose: (body: { item_id: number; qty: string; unit?: string | null; heard: string }) =>
+    send<Bill>("/api/bill/choose", json("POST", body)),
+  addNew: (body: {
+    name: string;
+    name_hi: string;
+    aliases: string[];
+    unit: string;
+    price: string;
+    gst_rate: string;
+    category: string;
+    qty: string;
+    heard: string;
+  }) => send<Bill>("/api/bill/add-new", json("POST", body)),
+  removeLine: (id: number) => send<Bill>(`/api/bill/lines/${id}`, { method: "DELETE" }),
+  newBill: () => send<Bill>("/api/bill/new", { method: "POST" }),
+  catalogue: () => send<CatalogueItem[]>("/api/catalogue"),
+  saveItem: (body: Omit<CatalogueItem, "id" | "slug">, id?: number) =>
+    send<CatalogueItem>(id ? `/api/catalogue/${id}` : "/api/catalogue", json(id ? "PUT" : "POST", body)),
+  archiveItem: (id: number) => send<{ ok: boolean }>(`/api/catalogue/${id}`, { method: "DELETE" }),
+  history: () => send<BillSummary[]>("/api/bills"),
+  billById: (id: number) => send<Bill>(`/api/bills/${id}`),
+  reopen: (id: number) => send<Bill>(`/api/bills/${id}/reopen`, { method: "POST" }),
+  transcribe: async (blob: Blob) => {
+    const form = new FormData();
+    form.append("file", blob, "audio.webm");
+    return send<{ text: string }>("/api/stt", { method: "POST", body: form });
+  },
+};

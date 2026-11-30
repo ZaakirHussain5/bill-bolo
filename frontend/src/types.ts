@@ -1,0 +1,106 @@
+export type Line = {
+  id: number;
+  item_id: number | null;
+  name: string;
+  name_hi: string;
+  qty: string;
+  unit: string;
+  unit_price: string;
+  gst_rate: string;
+  heard: string;
+  gross: string;
+};
+
+export type Breakup = {
+  rate: string;
+  taxable: string;
+  cgst: string;
+  sgst: string;
+  gross: string;
+};
+
+export type Bill = {
+  id: number;
+  created_at: string;
+  day_label: string;
+  time_label: string;
+  status: string;
+  lines: Line[];
+  taxable_total: string;
+  cgst_total: string;
+  sgst_total: string;
+  gross_total: string;
+  round_off: string;
+  payable: string;
+  payable_rupees: number;
+  breakup: Breakup[];
+  upi_uri: string | null;
+  qr_svg: string | null;
+  whatsapp_url: string;
+  whatsapp_text: string;
+  speech_total: string;
+};
+
+export type Candidate = {
+  item_id: number;
+  slug: string;
+  name: string;
+  name_hi: string;
+  unit: string;
+  price: string;
+  gst_rate: string;
+  score: number;
+};
+
+export type Effect = {
+  type: string;
+  name?: string;
+  qty?: string;
+  unit?: string | null;
+  heard?: string;
+  line_id?: number;
+  candidates?: Candidate[];
+  speech?: string;
+};
+
+export type UtteranceResult = {
+  transcript: string;
+  parsed: { action: string; items: { name: string; qty: number | null; unit: string | null; heard?: string }[] };
+  parser: string;
+  effects: Effect[];
+  speech: string;
+  bill: Bill;
+};
+
+export type CatalogueItem = {
+  id: number;
+  slug: string;
+  name: string;
+  name_hi: string;
+  aliases: string[];
+  unit: string;
+  price: string;
+  gst_rate: string;
+  category: string;
+};
+
+export type BillSummary = {
+  id: number;
+  day_label: string;
+  time_label: string;
+  status: string;
+  is_active: boolean;
+  item_count: number;
+  names: string[];
+  payable: string;
+  payable_rupees: number;
+};
+
+export type AppConfig = {
+  stt_provider: "browser" | "sarvam" | "openai" | string;
+  llm_provider: string;
+  upi_vpa: string;
+  upi_payee: string;
+};
+
+export type Screen = "billing" | "catalogue" | "history";
