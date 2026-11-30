@@ -202,6 +202,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
                 >
                   {typing ? t.hideTyping : t.typeInstead}
                 </button>
+                {voice.active ? <ListeningPill live={voice.state === "hearing"} /> : null}
               </div>
             </div>
             {typing ? (
@@ -273,30 +274,35 @@ function MicButton({
       className="relative grid h-[68px] w-[68px] shrink-0 place-items-center rounded-full md:h-[120px] md:w-[120px]"
     >
       {active ? (
-        <>
-          <span className={`absolute inset-0 rounded-full bg-marigold/30 ${hearing ? "animate-ping" : "animate-pulse"}`} />
-          <span className="absolute -inset-2 rounded-full border-2 border-marigold/40 md:-inset-3" />
-        </>
+        <span className="pointer-events-none absolute inset-0" aria-hidden data-testid="mic-ripple">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className={`bb-ripple absolute inset-0 rounded-full border-[3px] border-marigold ${hearing ? "bb-ripple-fast" : ""}`}
+              style={{ animationDelay: `${i * 0.6}s` }}
+            />
+          ))}
+        </span>
       ) : null}
-      <span
-        className={`relative grid h-full w-full place-items-center rounded-full transition ${
-          active ? "bg-ink text-marigold" : "bg-marigold text-ink shadow-mic hover:brightness-105"
-        }`}
-      >
-        {busy ? <Dots /> : active ? <Wave live={hearing} /> : <MicIcon className="h-8 w-8 md:h-11 md:w-11" />}
+      <span className="relative grid h-full w-full place-items-center rounded-full bg-marigold text-ink shadow-mic transition hover:brightness-105">
+        {busy ? <Dots /> : <MicIcon className="h-8 w-8 md:h-11 md:w-11" />}
       </span>
     </button>
   );
 }
 
-function Wave({ live }: { live: boolean }) {
+function ListeningPill({ live }: { live: boolean }) {
   return (
-    <span className="flex h-8 items-center gap-[3px] md:h-12 md:gap-1" aria-hidden>
-      {[0, 1, 2, 3, 4].map((i) => (
+    <span
+      className="mt-2 flex h-[38px] w-[150px] md:mx-auto items-center justify-center gap-[4px] rounded-full bg-ink md:h-[46px] md:w-[180px]"
+      aria-hidden
+      data-testid="listening-pill"
+    >
+      {[0, 1, 2, 3, 4, 5, 6].map((i) => (
         <span
           key={i}
-          className={`block w-[4px] rounded-full bg-marigold md:w-[6px] ${live ? "bb-wave" : "h-2"}`}
-          style={{ animationDelay: `${i * 0.12}s` }}
+          className={`block w-[5px] rounded-full bg-marigold ${live ? "bb-eq" : "bb-eq bb-eq-idle"}`}
+          style={{ animationDelay: `${i * 0.11}s` }}
         />
       ))}
     </span>
@@ -333,12 +339,23 @@ function BillPanel({
   const { t } = useLang();
   const count = bill.lines.length;
   const blocked = bill.missing_rates > 0;
+  const seen = useRef<Set<number>>(new Set());
+  const delays = new Map<number, number>();
+  let fresh = 0;
+  for (const line of bill.lines) if (!seen.current.has(line.id)) delays.set(line.id, fresh++ * 0.45);
+  useEffect(() => {
+    seen.current = new Set(bill.lines.map((line) => line.id));
+  });
   return (
     <>
       <div className="px-4 pb-1 pt-1 md:px-5 md:pt-4">
         <p className="text-[11px] font-semibold tracking-[0.18em] text-ink-soft">{t.total}</p>
         <div className="flex items-end justify-between">
-          <p className="tabular text-[52px] font-medium leading-none tracking-tight md:text-[60px]" data-testid="payable">
+          <p
+            key={`${bill.id}-${bill.payable_rupees}`}
+            className={`tabular rounded-2xl text-[52px] font-medium leading-none tracking-tight md:text-[60px] ${bill.payable_rupees > 0 ? "bb-pop" : ""}`}
+            data-testid="payable"
+          >
             <span className="mr-1 text-[28px] text-marigold">₹</span>
             {bill.payable_rupees.toLocaleString("en-IN")}
           </p>
@@ -367,7 +384,7 @@ function BillPanel({
             <>
               <ul className="space-y-3">
                 {bill.lines.map((line) => (
-                  <BillLineRow key={line.id} line={line} onRemove={onRemove} onBill={onBill} onError={onError} />
+                  <BillLineRow key={line.id} line={line} delay={delays.get(line.id)} onRemove={onRemove} onBill={onBill} onError={onError} />
                 ))}
               </ul>
               {!pending ? (
@@ -425,11 +442,13 @@ function BillPanel({
 
 function BillLineRow({
   line,
+  delay,
   onRemove,
   onBill,
   onError,
 }: {
   line: Line;
+  delay?: number;
   onRemove: (id: number) => void;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
@@ -457,7 +476,8 @@ function BillLineRow({
 
   return (
     <li
-      className={`border-b border-dashed border-ink/10 pb-3 last:border-0 ${line.needs_rate ? "-mx-2 rounded-2xl border-l-4 border-l-[#D93025] bg-[#FEF4F3] px-2 pt-2" : ""}`}
+      style={delay === undefined ? undefined : { animationDelay: `${delay}s` }}
+      className={`${delay === undefined ? "" : "bb-row-in "}border-b border-dashed border-ink/10 pb-3 last:border-0 ${line.needs_rate ? "-mx-2 rounded-2xl border-l-4 border-l-[#D93025] bg-[#FEF4F3] px-2 pt-2" : ""}`}
       data-testid={line.needs_rate ? "line-needs-rate" : undefined}
     >
       <div className="flex items-start gap-3">
