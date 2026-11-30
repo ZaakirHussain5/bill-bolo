@@ -52,11 +52,22 @@
           "1"
         ]
       ],
-      "predicted": [],
+      "predicted": [
+        [
+          "?",
+          "1"
+        ]
+      ],
       "payable": "0.00",
       "expected_payable": "55"
     }
   ],
+  "clarify": {
+    "n": 22,
+    "correct": 22,
+    "accuracy": 100.0,
+    "failures": []
+  },
   "parser": "rules",
-  "generated_at": "2026-11-30T13:51:51+00:00"
+  "generated_at": "2026-11-30T14:31:48+00:00"
 }

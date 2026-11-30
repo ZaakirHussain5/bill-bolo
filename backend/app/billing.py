@@ -14,11 +14,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import upi_payee, upi_vpa
-from app.i18n import t
+from app.i18n import t, unit_word
 from app.gst import D, money_str, price_bill, qty_str, rupee_speech
 from app.matcher import find_bill_line, match_item
 from app.models import Bill, BillLine, Item, Setting
-from app.parser import convert_qty
+from app.parser import canonical_unit, convert_qty
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -126,12 +126,26 @@ def _set_qty(line: BillLine, item: Item, qty: Decimal, unit: str | None, heard: 
         line.heard = heard
 
 
-def apply_parsed(db: Session, bill: Bill, parsed: dict) -> dict:
+def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = None) -> dict:
     action = parsed.get("action") or "add"
-    items = parsed.get("items") or []
+    items = [dict(entry) for entry in (parsed.get("items") or [])]
     catalogue = active_items(db)
     by_id = items_by_id(db)
     effects: list[dict] = []
+
+    # Answer to a follow-up question, e.g. "3" after "How many kilos of atta?".
+    if context and action == "add" and items:
+        kind = context.get("kind")
+        first = items[0]
+        if kind == "need_qty" and not first.get("name") and context.get("name"):
+            first["name"] = context["name"]
+            first["heard"] = f"{context.get('heard') or context['name']} · {first.get('heard') or ''}".strip(" ·")
+            if context.get("item_id"):
+                first["item_id"] = context["item_id"]
+        elif kind == "need_item" and first.get("name") and not first.get("qty_given", True):
+            first["qty"] = D(context.get("qty") or "1")
+            first["unit"] = first.get("unit") or context.get("unit")
+            first["qty_given"] = True
 
     if action == "query":
         speech = rupee_speech(_totals(bill)["payable"])
@@ -139,6 +153,11 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict) -> dict:
         return {"bill": bill, "effects": effects, "speech": speech, "action": action}
 
     if action == "share":
+        missing = [line for line in bill.lines if not line.unit_price]
+        if missing:
+            speech = t("share_blocked", name=missing[0].name)
+            effects.append({"type": "share_blocked", "speech": speech, "line_id": missing[0].id, "name": missing[0].name})
+            return {"bill": bill, "effects": effects, "speech": speech, "action": action}
         speech = t("share")
         effects.append({"type": "share", "speech": speech})
         return {"bill": bill, "effects": effects, "speech": speech, "action": action}
@@ -151,7 +170,11 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict) -> dict:
 
     if action in {"update", "remove"}:
         for entry in items:
-            line = find_bill_line(entry["name"], list(bill.lines), by_id)
+            if not entry.get("name"):
+                # "no, two": correct the last line.
+                line = bill.lines[-1] if bill.lines and action == "update" else None
+            else:
+                line = find_bill_line(entry["name"], list(bill.lines), by_id)
             if line is None:
                 if action == "update":
                     _add_or_ask(db, bill, catalogue, entry, effects)
@@ -165,6 +188,13 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict) -> dict:
                     )
                 continue
             item = by_id.get(line.item_id) if line.item_id else None
+            if action == "update" and item is None and not line.item_id:
+                final_qty, final_unit = convert_qty(D(entry["qty"]), entry.get("unit"), line.unit)
+                line.qty = qty_str(final_qty)
+                effects.append(
+                    {"type": "updated", "name": line.name, "qty": line.qty, "unit": line.unit, "heard": line.heard, "line_id": line.id}
+                )
+                continue
             if action == "remove":
                 effects.append(
                     {
@@ -201,14 +231,91 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict) -> dict:
         return {"bill": bill, "effects": effects, "speech": _speech(action, effects, bill), "action": action}
 
     for entry in items:
-        _add_or_ask(db, bill, catalogue, entry, effects)
+        _add_or_ask(db, bill, catalogue, entry, effects, by_id)
+    if not effects and action == "add":
+        effects.append(_clarify("no_item", t("ask_items")))
     db.flush()
     return {"bill": bill, "effects": effects, "speech": _speech(action, effects, bill), "action": action}
 
 
-def _add_or_ask(db: Session, bill: Bill, catalogue: list[Item], entry: dict, effects: list[dict]) -> None:
-    found = match_item(entry["name"], catalogue)
-    heard = entry.get("heard") or entry["name"]
+def _clarify(kind: str, question: str, **context) -> dict:
+    return {"type": "clarify", "kind": kind, "question": question, "context": {"kind": kind, **context}}
+
+
+def _qty_question(name: str, unit: str | None) -> str:
+    if unit == "kg":
+        return t("ask_qty_kg", name=name)
+    if unit == "l":
+        return t("ask_qty_l", name=name)
+    return t("ask_qty", name=name)
+
+
+def _display_name(raw: str) -> str:
+    words = [word for word in raw.strip().split() if word]
+    return " ".join(word[:1].upper() + word[1:] for word in words)[:160] or raw
+
+
+def _add_unknown_line(db: Session, bill: Bill, entry: dict, heard: str) -> BillLine:
+    """An item not in the catalogue goes on the bill with an empty rate to fill in."""
+    spoken = canonical_unit(entry.get("unit")) if entry.get("unit") else None
+    qty = D(entry["qty"])
+    unit = spoken or "piece"
+    if spoken == "g":
+        qty, unit = qty / Decimal(1000), "kg"
+    elif spoken == "ml":
+        qty, unit = qty / Decimal(1000), "l"
+    elif spoken == "dozen":
+        qty, unit = qty * Decimal(12), "piece"
+    line = BillLine(
+        bill_id=bill.id,
+        item_id=None,
+        name=_display_name(entry["name"]),
+        name_hi="",
+        qty=qty_str(qty),
+        unit=unit,
+        unit_price="",
+        gst_rate="5",
+        heard=heard,
+        position=len(bill.lines) + 1,
+    )
+    db.add(line)
+    bill.lines.append(line)
+    db.flush()
+    return line
+
+
+def _add_or_ask(
+    db: Session, bill: Bill, catalogue: list[Item], entry: dict, effects: list[dict], by_id: dict | None = None
+) -> None:
+    heard = entry.get("heard") or entry.get("name") or ""
+    has_clarify = any(effect["type"] == "clarify" for effect in effects)
+    if not entry.get("name"):
+        # Quantity without an item.
+        if not has_clarify:
+            qty = qty_str(D(entry["qty"]))
+            unit = entry.get("unit")
+            label = f"{qty} {unit_word(unit)}".strip()
+            effects.append(_clarify("need_item", t("ask_item", qty=label), qty=qty, unit=unit))
+        return
+    if entry.get("item_id") and by_id and entry["item_id"] in by_id:
+        from app.matcher import Match
+
+        found = Match(status="match", item=by_id[entry["item_id"]], candidates=[by_id[entry["item_id"]]], score=100.0)
+    else:
+        found = match_item(entry["name"], catalogue)
+    bare = not entry.get("qty_given", True) and not entry.get("unit")
+    if bare and found.status == "match" and found.item is not None:
+        if not has_clarify:
+            effects.append(
+                _clarify(
+                    "need_qty",
+                    _qty_question(found.item.name, found.item.unit),
+                    name=found.item.name,
+                    item_id=found.item.id,
+                    heard=heard,
+                )
+            )
+        return
     if found.status == "match" and found.item is not None:
         line = _add_line(db, bill, found.item, D(entry["qty"]), entry.get("unit"), heard)
         effects.append(
@@ -235,13 +342,24 @@ def _add_or_ask(db: Session, bill: Bill, catalogue: list[Item], entry: dict, eff
             }
         )
         return
+    if bare:
+        # A lone unknown word: "hello", "quinoa", gibberish. Ask, do not bill it.
+        if not has_clarify:
+            if len(entry["name"].split()) <= 2:
+                name = _display_name(entry["name"])
+                effects.append(_clarify("need_qty", t("ask_qty", name=name), name=entry["name"], heard=heard))
+            else:
+                effects.append(_clarify("no_item", t("ask_items")))
+        return
+    line = _add_unknown_line(db, bill, entry, heard)
     effects.append(
         {
             "type": "unknown",
-            "name": entry["name"],
-            "qty": qty_str(D(entry["qty"])) if entry.get("qty") is not None else "1",
-            "unit": entry.get("unit"),
+            "name": line.name,
+            "qty": line.qty,
+            "unit": line.unit,
             "heard": heard,
+            "line_id": line.id,
         }
     )
 
@@ -268,21 +386,25 @@ def _speech(action: str, effects: list[dict], bill: Bill) -> str:
     updated = [effect for effect in effects if effect["type"] == "updated"]
     removed = [effect for effect in effects if effect["type"] == "removed"]
     unknown = [effect for effect in effects if effect["type"] == "unknown"]
-    if ambiguous and not added and not updated:
-        return t("which")
+    clarify = [effect for effect in effects if effect["type"] == "clarify"]
+    parts: list[str] = []
     if action == "update" and len(updated) == 1 and not ambiguous:
         row = updated[0]
-        return t("updated", name=row["name"], qty=row["qty"])
-    if removed and not added and not ambiguous:
-        return t("removed", name=removed[0]["name"])
-    if unknown and not added and not ambiguous:
-        return t("unknown", name=unknown[0]["name"])
-    if added and not ambiguous:
+        parts.append(t("updated", name=row["name"], qty=row["qty"]))
+    elif removed and not added:
+        parts.append(t("removed", name=removed[0]["name"]))
+    elif added:
         n = len(added)
-        return t("added_1") if n == 1 else t("added_n", n=n)
+        parts.append(t("added_1") if n == 1 else t("added_n", n=n))
+    if unknown:
+        parts.append(t("added_unknown", name=unknown[0]["name"]))
     if ambiguous:
-        return t("which")
-    return t("didnt_get")
+        parts.append(t("which"))
+    elif clarify:
+        parts.append(clarify[0]["question"])
+    if not parts:
+        return t("didnt_get")
+    return " ".join(parts)
 
 
 def _totals(bill: Bill) -> dict:
@@ -293,6 +415,7 @@ def _totals(bill: Bill) -> dict:
             "gst_rate": D(line.gst_rate),
         }
         for line in bill.lines
+        if line.unit_price
     ]
     return price_bill(rows)
 
@@ -329,6 +452,8 @@ def whatsapp_text(bill: Bill, totals: dict) -> str:
     when = _clock(datetime.fromisoformat(bill.created_at))
     lines = [f"Bill Bolo", f"Bill #{bill.id} · {when}", ""]
     for line in bill.lines:
+        if not line.unit_price:
+            continue
         lines.append(line.name)
         lines.append(
             f"{line.qty} {line.unit} × ₹{line.unit_price} = ₹{money_str(D(line.qty) * D(line.unit_price))}"
@@ -353,8 +478,10 @@ def whatsapp_url(text: str) -> str:
 
 def serialize_bill(bill: Bill) -> dict:
     totals = _totals(bill)
+    missing = [line for line in bill.lines if not line.unit_price]
+    ready = not missing
     text = whatsapp_text(bill, totals)
-    uri = upi_uri(bill, totals["payable"])
+    uri = upi_uri(bill, totals["payable"]) if ready else None
     created = datetime.fromisoformat(bill.created_at)
     hour = created.strftime("%I").lstrip("0") or "12"
     return {
@@ -374,7 +501,8 @@ def serialize_bill(bill: Bill) -> dict:
                 "unit_price": line.unit_price,
                 "gst_rate": line.gst_rate,
                 "heard": line.heard,
-                "gross": money_str(D(line.qty) * D(line.unit_price)),
+                "needs_rate": not line.unit_price,
+                "gross": money_str(D(line.qty) * D(line.unit_price)) if line.unit_price else None,
             }
             for line in bill.lines
         ],
@@ -395,9 +523,12 @@ def serialize_bill(bill: Bill) -> dict:
             }
             for row in totals["breakup"]
         ],
+        "missing_rates": len(missing),
+        "missing_names": [line.name for line in missing],
+        "ready": ready,
         "upi_uri": uri,
         "qr_svg": qr_svg(uri),
-        "whatsapp_url": whatsapp_url(text),
+        "whatsapp_url": whatsapp_url(text) if ready else None,
         "whatsapp_text": text,
         "speech_total": rupee_speech(totals["payable"]),
     }
@@ -482,3 +613,37 @@ def create_catalogue_item(
     db.add(item)
     db.flush()
     return item
+
+
+def set_line_rate(
+    db: Session,
+    bill: Bill,
+    line: BillLine,
+    *,
+    unit_price: str | None,
+    gst_rate: str | None,
+    qty: str | None,
+    save_to_catalogue: bool,
+) -> BillLine:
+    if unit_price is not None:
+        line.unit_price = money_str(D(unit_price)) if str(unit_price).strip() else ""
+    if gst_rate is not None:
+        line.gst_rate = str(int(D(gst_rate)))
+    if qty is not None:
+        line.qty = qty_str(D(qty))
+    if save_to_catalogue and line.item_id is None and line.unit_price:
+        name = line.name
+        item = create_catalogue_item(
+            db,
+            name=name,
+            name_hi=line.name_hi or "",
+            aliases=[name, name.lower()],
+            unit=line.unit if line.unit in {"kg", "l", "packet", "piece"} else "piece",
+            price=line.unit_price,
+            gst_rate=line.gst_rate,
+            category="other",
+        )
+        line.item_id = item.id
+    db.commit()
+    db.refresh(bill)
+    return line

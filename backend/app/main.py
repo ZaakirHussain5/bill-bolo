@@ -21,6 +21,7 @@ from app.billing import (
     get_or_create_active,
     parsed_for_json,
     serialize_bill,
+    set_line_rate,
     start_new_bill,
     summarize_bill,
 )
@@ -42,6 +43,15 @@ ALLOWED_GST = {"0", "5", "12", "18"}
 
 class UtteranceIn(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
+    # The follow-up question this utterance answers, echoed back from the last reply.
+    context: dict | None = None
+
+
+class LineRateIn(BaseModel):
+    unit_price: str | None = None
+    gst_rate: str | None = None
+    qty: str | None = None
+    save_to_catalogue: bool = False
 
 
 class ChooseIn(BaseModel):
@@ -227,7 +237,7 @@ def create_app() -> FastAPI:
     def utterance(body: UtteranceIn, db: Session = Depends(get_db)):
         bill = get_or_create_active(db)
         parsed, parser_name = parse_utterance(body.text, db)
-        result = apply_parsed(db, bill, parsed)
+        result = apply_parsed(db, bill, parsed, body.context)
         db.commit()
         db.refresh(result["bill"])
         return {
@@ -236,6 +246,7 @@ def create_app() -> FastAPI:
             "parser": parser_name,
             "effects": result["effects"],
             "speech": result["speech"],
+            "clarify": next((effect for effect in result["effects"] if effect["type"] == "clarify"), None),
             "bill": serialize_bill(result["bill"]),
         }
 
@@ -275,6 +286,38 @@ def create_app() -> FastAPI:
         )
         add_known(db, bill, item, qty, None, body.heard or body.name)
         db.refresh(bill)
+        return serialize_bill(bill)
+
+    @app.patch("/api/bill/lines/{line_id}")
+    def update_line(line_id: int, body: LineRateIn, db: Session = Depends(get_db)):
+        bill = get_or_create_active(db)
+        line = next((row for row in bill.lines if row.id == line_id), None)
+        if line is None:
+            raise HTTPException(404, "Line not found")
+        if body.unit_price is not None and body.unit_price.strip():
+            try:
+                price = D(body.unit_price.strip())
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(400, "Rate must be a number") from exc
+            if price <= 0 or price > Decimal("1000000"):
+                raise HTTPException(400, "Rate must be more than zero")
+        if body.gst_rate is not None and body.gst_rate not in ALLOWED_GST:
+            raise HTTPException(400, "GST must be 0, 5, 12 or 18")
+        if body.qty is not None:
+            try:
+                if D(body.qty) <= 0:
+                    raise ValueError
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(400, "Quantity must be more than zero") from exc
+        set_line_rate(
+            db,
+            bill,
+            line,
+            unit_price=body.unit_price,
+            gst_rate=body.gst_rate,
+            qty=body.qty,
+            save_to_catalogue=body.save_to_catalogue,
+        )
         return serialize_bill(bill)
 
     @app.delete("/api/bill/lines/{line_id}")

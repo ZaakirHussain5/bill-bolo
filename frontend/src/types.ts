@@ -8,7 +8,8 @@ export type Line = {
   unit_price: string;
   gst_rate: string;
   heard: string;
-  gross: string;
+  needs_rate: boolean;
+  gross: string | null;
 };
 
 export type Breakup = {
@@ -36,7 +37,10 @@ export type Bill = {
   breakup: Breakup[];
   upi_uri: string | null;
   qr_svg: string | null;
-  whatsapp_url: string;
+  whatsapp_url: string | null;
+  missing_rates: number;
+  missing_names: string[];
+  ready: boolean;
   whatsapp_text: string;
   speech_total: string;
 };
@@ -61,6 +65,9 @@ export type Effect = {
   line_id?: number;
   candidates?: Candidate[];
   speech?: string;
+  kind?: string;
+  question?: string;
+  context?: Record<string, unknown>;
 };
 
 export type UtteranceResult = {
@@ -69,6 +76,7 @@ export type UtteranceResult = {
   parser: string;
   effects: Effect[];
   speech: string;
+  clarify: Effect | null;
   bill: Bill;
 };
 

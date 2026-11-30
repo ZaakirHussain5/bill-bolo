@@ -68,7 +68,48 @@ MESSAGES: dict[str, dict[str, str]] = {
         "hinglish": "Samajh nahi aaya. Dobara boliye.",
         "hi": "समझ नहीं आया। दोबारा बोलिए।",
     },
+    "ask_items": {
+        "en": "Sorry, I didn't catch an item. Which items should I add?",
+        "hinglish": "Maaf kijiye, koi item samajh nahi aaya. Kya add karun?",
+        "hi": "माफ़ कीजिए, कोई सामान समझ नहीं आया। क्या जोड़ूँ?",
+    },
+    "ask_qty": {"en": "How many {name}?", "hinglish": "Kitne {name}?", "hi": "कितने {name}?"},
+    "ask_qty_kg": {"en": "How many kilos of {name}?", "hinglish": "Kitne kilo {name}?", "hi": "कितने किलो {name}?"},
+    "ask_qty_l": {"en": "How many litres of {name}?", "hinglish": "Kitne litre {name}?", "hi": "कितने लीटर {name}?"},
+    "ask_item": {
+        "en": "Which item do you want {qty} of?",
+        "hinglish": "{qty} kaunsi cheez chahiye?",
+        "hi": "{qty} कौन सी चीज़ चाहिए?",
+    },
+    "added_unknown": {
+        "en": "{name} added. Please enter its rate.",
+        "hinglish": "{name} jod diya. Rate daal dijiye.",
+        "hi": "{name} जोड़ दिया। रेट डाल दीजिए।",
+    },
+    "share_blocked": {
+        "en": "Enter the rate for {name} before sending the bill.",
+        "hinglish": "Bill bhejne se pehle {name} ka rate daaliye.",
+        "hi": "बिल भेजने से पहले {name} का रेट डालिए।",
+    },
 }
+
+_UNIT_WORDS = {
+    "kg": {"en": "kg", "hinglish": "kilo", "hi": "किलो"},
+    "g": {"en": "g", "hinglish": "gram", "hi": "ग्राम"},
+    "l": {"en": "litre", "hinglish": "litre", "hi": "लीटर"},
+    "ml": {"en": "ml", "hinglish": "ml", "hi": "ml"},
+    "packet": {"en": "packets", "hinglish": "packet", "hi": "पैकेट"},
+    "dozen": {"en": "dozen", "hinglish": "darjan", "hi": "दर्जन"},
+    "piece": {"en": "", "hinglish": "", "hi": ""},
+}
+
+
+def unit_word(unit: str | None, lang: str | None = None) -> str:
+    lang = lang or current_lang()
+    if not unit:
+        return ""
+    return _UNIT_WORDS.get(unit, {}).get(lang, unit)
+
 
 _HINGLISH_COUNTS = {2: "Do cheezein", 3: "Teen cheezein", 4: "Char cheezein"}
 

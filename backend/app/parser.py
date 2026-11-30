@@ -154,6 +154,14 @@ REMOVE_RE = re.compile(
 UPDATE_RE = re.compile(r"^(nahi|nahin|nai|galat|sorry|no|nope|actually|wait)\b")
 CHANGE_RE = re.compile(r"\b(badal do|badal|change kar|ki jagah|make it|make that|make|change it to|change to|change|instead)\b")
 
+# Small talk and off-topic requests. A chunk like this is not an item.
+CHATTER_RE = re.compile(
+    r"\b(hello|hellow|hi|hey|hii|namaste|namaskar|good morning|good evening|good night|thank you|thanks|"
+    r"shukriya|dhanyavad|dhanyawad|how are you|kaise ho|kya haal|weather|mausam|temperature|news|cricket|"
+    r"score|joke|song|gaana|music|movie|what time|time kya|kitne baje|who are you|tum kaun|aap kaun|"
+    r"your name|tumhara naam|ok|okay|theek hai|haan|yes|test|testing|mic check)\b"
+)
+
 EDGE_WORDS = {"of", "the", "a", "an", "ka", "ki", "ke", "wala", "wali", "wale", "to", "it", "please", "more"}
 
 
@@ -301,6 +309,10 @@ def parse_chunk(original_chunk: str) -> dict | None:
             prev_was_number = True
             i += 1
             continue
+        if token in {"hundred", "sau"} and qty is not None and prev_was_number:
+            qty = qty * Decimal(100)
+            i += 1
+            continue
         glued = re.fullmatch(r"(\d+(?:\.\d+)?)([a-z]+)", token)
         if glued and glued.group(2) in UNIT_MAP and qty is None:
             qty = Decimal(glued.group(1))
@@ -329,10 +341,14 @@ def parse_chunk(original_chunk: str) -> dict | None:
         i += 1
     name = _cleanup_name(name_tokens)
     if not name:
+        if qty is not None:
+            # A quantity with no item ("do kilo", "two"): ask which item.
+            return {"name": "", "qty": qty, "unit": unit, "heard": heard, "qty_given": True}
         return None
+    qty_given = qty is not None
     if qty is None:
         qty = Decimal(1)
-    return {"name": name, "qty": qty, "unit": unit, "heard": heard}
+    return {"name": name, "qty": qty, "unit": unit, "heard": heard, "qty_given": qty_given}
 
 
 def parse(text: str) -> dict:
@@ -344,8 +360,16 @@ def parse(text: str) -> dict:
         return {"action": action, "items": []}
     body = _strip_action(raw, action)
     items = []
+    chatter = False
     for chunk in split_chunks(body):
         parsed = parse_chunk(chunk)
-        if parsed:
-            items.append(parsed)
-    return {"action": action, "items": items}
+        if not parsed:
+            continue
+        if not parsed["unit"] and CHATTER_RE.search(for_parse(chunk)):
+            chatter = True
+            continue
+        items.append(parsed)
+    out = {"action": action, "items": items}
+    if chatter:
+        out["chatter"] = True
+    return out

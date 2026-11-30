@@ -21,12 +21,11 @@ export function Receipt({ bill }: { bill: Bill }) {
                 {line.name}
                 {line.name_hi ? <span className="ml-2 text-[13px] font-normal text-ink-soft">{line.name_hi}</span> : null}
               </p>
-              <p className="tabular font-medium">{rupee(line.gross, true)}</p>
+              <p className="tabular font-medium">{line.gross ? rupee(line.gross, true) : t.notPriced}</p>
             </div>
             <p className="text-[13px] text-ink-soft">
-              {line.qty} {unitLabel(line.unit)} × {rupee(line.unit_price, true)} · GST {line.gst_rate}%
+              {line.qty} {unitLabel(line.unit)} × {line.unit_price ? rupee(line.unit_price, true) : "—"} · GST {line.gst_rate}%
             </p>
-            {line.heard ? <p className="text-[12px] italic text-[#9A6B2F]">{t.heard} · {line.heard}</p> : null}
           </li>
         ))}
       </ul>

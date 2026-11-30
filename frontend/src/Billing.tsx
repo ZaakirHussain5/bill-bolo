@@ -3,7 +3,8 @@ import { api } from "./api";
 import { MicIcon, SendIcon } from "./icons";
 import { speechLocale, useLang } from "./i18n";
 import { rupee, speak, unitLabel } from "./speech";
-import type { AppConfig, Bill, Effect } from "./types";
+import type { AppConfig, Bill, Effect, Line } from "./types";
+import { useVoice } from "./voice";
 
 type Props = {
   bill: Bill;
@@ -18,134 +19,68 @@ type Props = {
 export function Billing({ bill, config, pending, onBill, onPending, onShare, onError }: Props) {
   const { lang, t } = useLang();
   const locale = speechLocale(lang);
-  const say = (line: string) => speak(line, locale);
   const [text, setText] = useState("");
+  const [typing, setTyping] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [preview, setPreview] = useState("");
-  const latch = useRef(false);
-  const downAt = useRef(0);
-  const recRef = useRef<{ stop: () => void } | null>(null);
-  const mediaRef = useRef<MediaRecorder | null>(null);
+  const [question, setQuestion] = useState<Effect | null>(null);
+  const questionRef = useRef<Effect | null>(null);
+  questionRef.current = question;
+  const busyRef = useRef(false);
+  const queue = useRef<string[]>([]);
+
+  const voice = useVoice({
+    mode: config.stt_provider === "browser" ? "browser" : "server",
+    locale,
+    onUtterance: (heard) => void submit(heard),
+    onAudio: (blob) => {
+      void api
+        .transcribe(blob)
+        .then((result) => {
+          if (result.text) void submit(result.text);
+        })
+        .catch((error: unknown) => onError(error instanceof Error ? error.message : t.micFailed));
+    },
+    onError: (reason) => onError(reason === "unsupported" ? t.noBrowserMic : reason === "denied" ? t.micDenied : t.micFailed),
+  });
 
   useEffect(() => {
     window.speechSynthesis?.getVoices();
   }, []);
 
+  // A changed language invalidates a pending question's wording.
+  useEffect(() => setQuestion(null), [lang]);
+
+  function say(line: string) {
+    void voice.mute(speak(line, locale));
+  }
+
   async function submit(raw: string) {
     const utterance = raw.trim();
-    if (!utterance || busy) return;
+    if (!utterance) return;
+    if (busyRef.current) {
+      queue.current.push(utterance);
+      return;
+    }
+    busyRef.current = true;
     setBusy(true);
     setText("");
-    setPreview("");
     try {
-      const result = await api.say(utterance);
+      const context = (questionRef.current?.context as Record<string, unknown> | undefined) ?? null;
+      const result = await api.say(utterance, context);
       onBill(result.bill);
       const ambiguous = result.effects.find((effect) => effect.type === "ambiguous");
-      const unknown = result.effects.find((effect) => effect.type === "unknown");
-      onPending(ambiguous || unknown || null);
+      onPending(ambiguous || null);
+      setQuestion(result.clarify && !ambiguous ? result.clarify : null);
       if (result.effects.some((effect) => effect.type === "share")) onShare(result.bill);
       if (result.speech) say(result.speech);
     } catch (error) {
       onError(error instanceof Error ? error.message : t.didntGet);
     } finally {
+      busyRef.current = false;
       setBusy(false);
+      const next = queue.current.shift();
+      if (next) void submit(next);
     }
-  }
-
-  function stopListen() {
-    latch.current = false;
-    recRef.current?.stop();
-    recRef.current = null;
-    if (mediaRef.current && mediaRef.current.state !== "inactive") mediaRef.current.stop();
-    setListening(false);
-  }
-
-  async function startListen() {
-    onError("");
-    if (config.stt_provider === "browser") {
-      const w = window as unknown as {
-        SpeechRecognition?: new () => SpeechRec;
-        webkitSpeechRecognition?: new () => SpeechRec;
-      };
-      const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-      if (!Ctor) {
-        onError(t.noBrowserMic);
-        return;
-      }
-      const rec = new Ctor();
-      rec.lang = locale;
-      rec.continuous = true;
-      rec.interimResults = true;
-      let finalText = "";
-      rec.onresult = (event) => {
-        let interim = "";
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const piece = event.results[i][0].transcript;
-          if (event.results[i].isFinal) finalText += `${piece} `;
-          else interim = piece;
-        }
-        setPreview((finalText + interim).trim());
-      };
-      rec.onerror = () => {
-        if (!finalText.trim()) onError(t.micFailed);
-      };
-      rec.onend = () => {
-        setListening(false);
-        recRef.current = null;
-        const heard = (finalText || preview).trim();
-        if (heard) void submit(heard);
-      };
-      recRef.current = rec;
-      setListening(true);
-      rec.start();
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
-      const chunks: Blob[] = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size) chunks.push(event.data);
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach((track) => track.stop());
-        setListening(false);
-        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-        void api
-          .transcribe(blob)
-          .then((result) => {
-            if (result.text) void submit(result.text);
-            else onError(t.heardNothing);
-          })
-          .catch((error: unknown) => onError(error instanceof Error ? error.message : "STT fail"));
-      };
-      mediaRef.current = recorder;
-      setListening(true);
-      recorder.start();
-    } catch {
-      onError(t.micDenied);
-    }
-  }
-
-  function onPointerDown(event: React.PointerEvent<HTMLButtonElement>) {
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    if (listening && latch.current) {
-      stopListen();
-      return;
-    }
-    downAt.current = Date.now();
-    void startListen();
-  }
-
-  function onPointerUp() {
-    if (!listening) return;
-    if (Date.now() - downAt.current < 280) {
-      latch.current = true;
-      return;
-    }
-    stopListen();
   }
 
   async function choose(itemId: number) {
@@ -176,7 +111,6 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     }
   }
 
-  const count = bill.lines.length;
   const mode =
     config.llm_provider === "rules"
       ? config.stt_provider === "browser"
@@ -184,12 +118,223 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
         : `Rules · ${config.stt_provider}`
       : `${config.llm_provider} · ${config.stt_provider}`;
 
+  const status = busy
+    ? t.processing
+    : voice.state === "hearing"
+      ? t.hearing
+      : voice.state === "muted"
+        ? t.micBlocked
+        : voice.active
+          ? t.listeningHint
+          : t.tapToTalk;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col md:grid md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:gap-5 md:px-6 md:pb-6 lg:gap-6 lg:px-8">
+      {/* Bill: top on phones, right column on wide screens */}
+      <section className="order-1 flex min-h-0 flex-1 flex-col md:order-2 md:rounded-[32px] md:bg-white/60 md:p-2 md:shadow-paper">
+        <BillPanel bill={bill} mode={mode} pending={pending} onRemove={remove} onBill={onBill} onError={onError} onShare={onShare} />
+      </section>
+
+      {/* Voice: docked at the bottom on phones, left column on wide screens */}
+      <section className="order-2 shrink-0 md:order-1 md:flex md:min-h-0 md:flex-col md:overflow-y-auto">
+        <div className="space-y-2 px-4 pb-2 md:space-y-4 md:px-0 md:pb-0">
+          {pending?.type === "ambiguous" ? (
+            <div className="rounded-[24px] border border-marigold/60 bg-[#FFF8EC] p-3 md:p-4" data-testid="disambiguation">
+              <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-[#C47E12]">{t.whichOne}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {(pending.candidates || []).map((candidate) => (
+                  <button
+                    key={candidate.item_id}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void choose(candidate.item_id)}
+                    className="min-h-11 rounded-full bg-white px-3 py-2 text-left shadow-sm ring-1 ring-ink/10 transition hover:ring-marigold"
+                  >
+                    <span className="block text-[14px] font-semibold leading-tight">{candidate.name}</span>
+                    <span className="block text-[12px] text-ink-soft">
+                      {rupee(candidate.price, true)} · {candidate.unit} · GST {candidate.gst_rate}%
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {question ? (
+            <div className="flex items-start gap-3 rounded-[24px] bg-ink p-3 text-cream shadow-paper md:p-4" data-testid="followup" role="status">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-marigold text-[15px] font-bold text-ink">?</span>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.askedLabel}</p>
+                <p className="text-[16px] font-medium leading-snug md:text-[18px]">{question.question}</p>
+              </div>
+              <button type="button" onClick={() => setQuestion(null)} className="ml-auto h-8 w-8 shrink-0 rounded-full text-cream/70 hover:text-cream" aria-label={t.close}>
+                ×
+              </button>
+            </div>
+          ) : null}
+
+          <div className="rounded-[28px] md:bg-white md:p-6 md:shadow-paper">
+            <div className="hidden md:block">
+              <p className="text-[12px] font-semibold uppercase tracking-[0.18em] text-marigold">{t.voiceTitle}</p>
+              <p className="mt-1 text-[22px] font-semibold leading-tight lg:text-[26px]">{t.tagline}</p>
+            </div>
+            <div className="flex items-center gap-4 md:mt-6 md:flex-col md:gap-3">
+              <MicButton
+                active={voice.active}
+                hearing={voice.state === "hearing"}
+                busy={busy}
+                label={voice.active ? t.tapToStop : t.speak}
+                onClick={() => (voice.active ? voice.stop() : voice.start())}
+              />
+              <div className="min-w-0 flex-1 md:text-center">
+                <p className="text-[14px] font-medium text-ink md:text-[15px]" data-testid="voice-status" aria-live="polite">
+                  {status}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setTyping((open) => !open)}
+                  className="mt-0.5 text-[13px] font-medium text-ink-soft underline decoration-ink/20 underline-offset-4 hover:text-ink"
+                  data-testid="type-toggle"
+                >
+                  {typing ? t.hideTyping : t.typeInstead}
+                </button>
+              </div>
+            </div>
+            {typing ? (
+              <form
+                className="mt-3 flex items-center gap-2 rounded-full bg-white p-1.5 shadow-paper md:bg-cream md:shadow-none"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submit(text);
+                }}
+              >
+                <input
+                  autoFocus
+                  value={text}
+                  onChange={(event) => setText(event.target.value)}
+                  placeholder={t.placeholder}
+                  aria-label={t.placeholder}
+                  className="h-11 min-w-0 flex-1 bg-transparent px-3 text-[16px] outline-none placeholder:text-ink-soft/70"
+                  data-testid="utterance"
+                />
+                <button type="submit" className="grid h-11 w-11 place-items-center rounded-full bg-ink text-cream" aria-label={t.send} disabled={busy}>
+                  <SendIcon />
+                </button>
+              </form>
+            ) : null}
+            <div className="mt-6 hidden border-t border-dashed border-ink/10 pt-4 md:block">
+              <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-ink-soft">{t.tryLabel}</p>
+              <ul className="mt-2 space-y-1.5">
+                {t.tips.map((tip) => (
+                  <li key={tip}>
+                    <button
+                      type="button"
+                      onClick={() => void submit(tip)}
+                      className="w-full rounded-2xl bg-cream px-3 py-2 text-left text-[15px] text-ink transition hover:bg-[#FFF4E2]"
+                    >
+                      “{tip}”
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-3 text-[12px] text-ink-soft">{mode}</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function MicButton({
+  active,
+  hearing,
+  busy,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  hearing: boolean;
+  busy: boolean;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      aria-pressed={active}
+      data-testid="mic"
+      className="relative grid h-[68px] w-[68px] shrink-0 place-items-center rounded-full md:h-[120px] md:w-[120px]"
+    >
+      {active ? (
+        <>
+          <span className={`absolute inset-0 rounded-full bg-marigold/30 ${hearing ? "animate-ping" : "animate-pulse"}`} />
+          <span className="absolute -inset-2 rounded-full border-2 border-marigold/40 md:-inset-3" />
+        </>
+      ) : null}
+      <span
+        className={`relative grid h-full w-full place-items-center rounded-full transition ${
+          active ? "bg-ink text-marigold" : "bg-marigold text-ink shadow-mic hover:brightness-105"
+        }`}
+      >
+        {busy ? <Dots /> : active ? <Wave live={hearing} /> : <MicIcon className="h-8 w-8 md:h-11 md:w-11" />}
+      </span>
+    </button>
+  );
+}
+
+function Wave({ live }: { live: boolean }) {
+  return (
+    <span className="flex h-8 items-center gap-[3px] md:h-12 md:gap-1" aria-hidden>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <span
+          key={i}
+          className={`block w-[4px] rounded-full bg-marigold md:w-[6px] ${live ? "bb-wave" : "h-2"}`}
+          style={{ animationDelay: `${i * 0.12}s` }}
+        />
+      ))}
+    </span>
+  );
+}
+
+function Dots() {
+  return (
+    <span className="flex gap-1" aria-hidden>
+      {[0, 1, 2].map((i) => (
+        <span key={i} className="bb-dot block h-2 w-2 rounded-full bg-current md:h-3 md:w-3" style={{ animationDelay: `${i * 0.15}s` }} />
+      ))}
+    </span>
+  );
+}
+
+function BillPanel({
+  bill,
+  mode,
+  pending,
+  onRemove,
+  onBill,
+  onError,
+  onShare,
+}: {
+  bill: Bill;
+  mode: string;
+  pending: Effect | null;
+  onRemove: (id: number) => void;
+  onBill: (bill: Bill) => void;
+  onError: (message: string) => void;
+  onShare: (bill: Bill) => void;
+}) {
+  const { t } = useLang();
+  const count = bill.lines.length;
+  const blocked = bill.missing_rates > 0;
   return (
     <>
-      <div className="px-4 pb-1 pt-1">
+      <div className="px-4 pb-1 pt-1 md:px-5 md:pt-4">
         <p className="text-[11px] font-semibold tracking-[0.18em] text-ink-soft">{t.total}</p>
         <div className="flex items-end justify-between">
-          <p className="tabular text-[52px] font-medium leading-none tracking-tight" data-testid="payable">
+          <p className="tabular text-[52px] font-medium leading-none tracking-tight md:text-[60px]" data-testid="payable">
             <span className="mr-1 text-[28px] text-marigold">₹</span>
             {bill.payable_rupees.toLocaleString("en-IN")}
           </p>
@@ -199,156 +344,197 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
             {count === 0 ? t.emptyBill : count === 1 ? t.oneItem : t.nItems(count)}
           </p>
         </div>
-        <p className="text-[12px] text-ink-soft">{mode}</p>
+        {blocked ? (
+          <p className="mt-1 text-[12px] font-medium text-[#B3261E]">{t.unpricedNote(bill.missing_rates)}</p>
+        ) : (
+          <p className="text-[12px] text-ink-soft md:hidden">{mode}</p>
+        )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
-        <div className="rounded-[28px] bg-white px-4 py-4 shadow-paper" data-testid="bill-lines">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3 md:px-2">
+        <div className="rounded-[28px] bg-white px-4 py-4 shadow-paper md:px-5" data-testid="bill-lines">
           {count === 0 ? (
-            <div className="px-1 py-6 text-center">
+            <div className="px-1 py-6 text-center md:py-12">
               <p className="text-[13px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.sayPrompt}</p>
-              <p className="mt-2 text-[20px] font-medium leading-snug">
-                {t.example}
-              </p>
+              <p className="mt-2 text-[20px] font-medium leading-snug md:text-[24px]">{t.example}</p>
               <p className="mt-3 text-[14px] text-ink-soft">{t.exampleHint}</p>
             </div>
           ) : (
             <>
               <ul className="space-y-3">
                 {bill.lines.map((line) => (
-                  <li key={line.id} className="border-b border-dashed border-ink/10 pb-3 last:border-0">
-                    <div className="flex items-start gap-3">
-                      <div className="grid h-11 min-w-11 place-items-center rounded-2xl bg-[#FFF4E2] px-2 text-[15px] font-semibold tabular">
-                        {line.qty}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="font-semibold leading-tight">
-                            {line.name}
-                            {line.name_hi ? (
-                              <span className="mt-0.5 block text-[13px] font-normal text-ink-soft">{line.name_hi}</span>
-                            ) : null}
-                          </p>
-                          <p className="tabular shrink-0 font-medium">{rupee(line.gross)}</p>
-                        </div>
-                        <p className="text-[13px] text-ink-soft">
-                          {unitLabel(line.unit)} · {rupee(line.unit_price, true)} · GST {line.gst_rate}%
-                        </p>
-                        {line.heard ? <p className="text-[12px] italic text-[#9A6B2F]">{t.heard} · {line.heard}</p> : null}
-                      </div>
-                      <button
-                        type="button"
-                        className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[20px] text-ink-soft"
-                        aria-label={`${t.remove} ${line.name}`}
-                        onClick={() => void remove(line.id)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  </li>
+                  <BillLineRow key={line.id} line={line} onRemove={onRemove} onBill={onBill} onError={onError} />
                 ))}
               </ul>
-              {!pending ? <div className="mt-2 space-y-1 border-t border-dashed border-ink/15 pt-3 text-[13px] text-ink-soft">
-                <Row label="Taxable" value={rupee(bill.taxable_total, true)} />
-                {bill.breakup.map((row) => (
-                  <Row
-                    key={row.rate}
-                    label={`GST ${row.rate}% · CGST / SGST`}
-                    value={`${rupee(row.cgst, true)} / ${rupee(row.sgst, true)}`}
-                  />
-                ))}
-                <Row label="Round off" value={rupee(bill.round_off, true)} />
-              </div> : null}
+              {!pending ? (
+                <div className="mt-2 space-y-1 border-t border-dashed border-ink/15 pt-3 text-[13px] text-ink-soft">
+                  <Row label="Taxable" value={rupee(bill.taxable_total, true)} />
+                  {bill.breakup.map((row) => (
+                    <Row key={row.rate} label={`GST ${row.rate}% · CGST / SGST`} value={`${rupee(row.cgst, true)} / ${rupee(row.sgst, true)}`} />
+                  ))}
+                  <Row label="Round off" value={rupee(bill.round_off, true)} />
+                </div>
+              ) : null}
             </>
           )}
         </div>
-      </div>
 
-      {pending?.type === "ambiguous" ? (
-        <div className="px-4 pb-2" data-testid="disambiguation">
-          <div className="rounded-[24px] border border-marigold/60 bg-[#FFF8EC] p-3">
-            <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-[#C47E12]">{t.whichOne}</p>
-            <p className="mt-1 text-[15px] font-medium">“{pending.heard || pending.name}”</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {(pending.candidates || []).map((candidate) => (
-                <button
-                  key={candidate.item_id}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void choose(candidate.item_id)}
-                  className="min-h-11 rounded-full bg-white px-3 py-2 text-left shadow-sm ring-1 ring-ink/10"
-                >
-                  <span className="block text-[14px] font-semibold leading-tight">{candidate.name}</span>
-                  <span className="block text-[12px] text-ink-soft">
-                    {rupee(candidate.price, true)} · {candidate.unit} · GST {candidate.gst_rate}%
-                  </span>
-                </button>
-              ))}
+        {count > 0 ? (
+          <div className="mt-3 hidden md:block" data-testid="bill-actions">
+            {blocked ? (
+              <p className="mb-2 rounded-2xl bg-[#FCE8E6] px-3 py-2 text-[13px] font-medium text-[#8C1D18]" data-testid="blocked-reason">
+                {t.blockedReason(bill.missing_names.join(", "))}
+              </p>
+            ) : null}
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                disabled={blocked}
+                onClick={() => onShare(bill)}
+                className="h-12 rounded-full bg-[#0E6B4E] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {t.whatsapp}
+              </button>
+              <button
+                type="button"
+                disabled={blocked}
+                onClick={() => onShare(bill)}
+                className="h-12 rounded-full bg-marigold text-[15px] font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {t.upiQr}
+              </button>
+              <button
+                type="button"
+                disabled={blocked}
+                onClick={() => window.print()}
+                className="h-12 rounded-full bg-ink text-[15px] font-semibold text-cream disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {t.print}
+              </button>
             </div>
           </div>
-        </div>
-      ) : null}
-
-      {pending?.type === "unknown" ? (
-        <UnknownCard
-          pending={pending}
-          busy={busy}
-          onDone={(next) => {
-            onBill(next);
-            onPending(null);
-            say(t.sayAddedToCatalogue);
-          }}
-          onError={onError}
-          onBusy={setBusy}
-        />
-      ) : null}
-
-      <div className="px-4 pb-2 pt-1">
-        <form
-          className="flex items-center gap-2 rounded-full bg-white p-1.5 shadow-paper"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit(text);
-          }}
-        >
-          <input
-            value={listening ? preview || text : text}
-            onChange={(event) => setText(event.target.value)}
-            placeholder={t.placeholder}
-            aria-label={t.placeholder}
-            className="h-11 min-w-0 flex-1 bg-transparent px-3 text-[16px] outline-none placeholder:text-ink-soft/70"
-            data-testid="utterance"
-          />
-          <button
-            type="submit"
-            className="grid h-11 w-11 place-items-center rounded-full bg-ink text-cream"
-            aria-label={t.send}
-            disabled={busy}
-          >
-            <SendIcon />
-          </button>
-        </form>
-        <div className="mt-3 flex flex-col items-center">
-          <button
-            type="button"
-            className={`grid h-[76px] w-[76px] place-items-center rounded-full text-ink touch-none ${
-              listening ? "bg-ink text-marigold shadow-paper" : "bg-marigold shadow-mic"
-            }`}
-            aria-label={listening ? t.stop : t.speak}
-            aria-pressed={listening}
-            data-testid="mic"
-            onPointerDown={onPointerDown}
-            onPointerUp={onPointerUp}
-            onPointerCancel={stopListen}
-          >
-            <MicIcon className="h-8 w-8" />
-          </button>
-          <p className="mt-2 text-[12px] font-medium text-ink-soft">
-            {listening ? t.listening : t.holdToSpeak}
-          </p>
-        </div>
+        ) : null}
       </div>
     </>
+  );
+}
+
+function BillLineRow({
+  line,
+  onRemove,
+  onBill,
+  onError,
+}: {
+  line: Line;
+  onRemove: (id: number) => void;
+  onBill: (bill: Bill) => void;
+  onError: (message: string) => void;
+}) {
+  const { t } = useLang();
+  const [rate, setRate] = useState("");
+  const [gst, setGst] = useState(line.gst_rate || "5");
+  const [save, setSave] = useState(true);
+  const [touched, setTouched] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const valid = /^\d+(\.\d{1,2})?$/.test(rate.trim()) && Number(rate) > 0;
+
+  async function commit() {
+    setTouched(true);
+    if (!valid || saving) return;
+    setSaving(true);
+    try {
+      onBill(await api.setRate(line.id, { unit_price: rate.trim(), gst_rate: gst, save_to_catalogue: save }));
+    } catch (error) {
+      onError(error instanceof Error ? error.message : t.saveFailed);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <li
+      className={`border-b border-dashed border-ink/10 pb-3 last:border-0 ${line.needs_rate ? "-mx-2 rounded-2xl border-l-4 border-l-[#D93025] bg-[#FEF4F3] px-2 pt-2" : ""}`}
+      data-testid={line.needs_rate ? "line-needs-rate" : undefined}
+    >
+      <div className="flex items-start gap-3">
+        <div className="grid h-11 min-w-11 place-items-center rounded-2xl bg-[#FFF4E2] px-2 text-[15px] font-semibold tabular">{line.qty}</div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-2">
+            <p className="font-semibold leading-tight">
+              {line.name}
+              {line.name_hi ? <span className="mt-0.5 block text-[13px] font-normal text-ink-soft">{line.name_hi}</span> : null}
+            </p>
+            <p className={`tabular shrink-0 font-medium ${line.needs_rate ? "text-[#B3261E]" : ""}`}>
+              {line.gross ? rupee(line.gross) : t.notPriced}
+            </p>
+          </div>
+          {line.needs_rate ? (
+            <div className="mt-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="relative">
+                  <span className="sr-only">{t.ratePlaceholder}</span>
+                  <input
+                    inputMode="decimal"
+                    value={rate}
+                    onChange={(event) => setRate(event.target.value)}
+                    onBlur={() => setTouched(true)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void commit();
+                    }}
+                    placeholder={t.ratePlaceholder}
+                    aria-invalid={!valid}
+                    aria-required
+                    data-testid="rate-input"
+                    className="h-10 w-28 rounded-xl border-2 border-[#D93025] bg-white px-3 text-[15px] tabular outline-none focus:ring-4 focus:ring-[#D93025]/15"
+                  />
+                </label>
+                <span className="text-[13px] text-ink-soft">/ {unitLabel(line.unit)}</span>
+                <select
+                  value={gst}
+                  onChange={(event) => setGst(event.target.value)}
+                  aria-label="GST"
+                  className="h-10 rounded-xl border border-ink/15 bg-white px-2 text-[14px]"
+                >
+                  {["0", "5", "12", "18"].map((value) => (
+                    <option key={value} value={value}>
+                      GST {value}%
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void commit()}
+                  disabled={saving}
+                  className="h-10 rounded-full bg-ink px-4 text-[14px] font-semibold text-cream disabled:opacity-50"
+                >
+                  {t.setRate}
+                </button>
+              </div>
+              <p className="mt-1.5 flex items-center gap-1 text-[12px] font-semibold text-[#B3261E]" role="alert">
+                <span aria-hidden className="inline-block h-1.5 w-1.5 rounded-full bg-[#D93025]" />
+                {touched && rate.trim() && !valid ? t.rateInvalid : t.rateRequired}
+              </p>
+              <label className="mt-1.5 flex items-center gap-2 text-[13px] text-ink-soft">
+                <input type="checkbox" checked={save} onChange={(event) => setSave(event.target.checked)} className="h-4 w-4 accent-[#1F2A5C]" />
+                {t.saveToCatalogue}
+              </label>
+            </div>
+          ) : (
+            <p className="text-[13px] text-ink-soft">
+              {unitLabel(line.unit)} · {rupee(line.unit_price, true)} · GST {line.gst_rate}%
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[20px] text-ink-soft hover:bg-cream"
+          aria-label={`${t.remove} ${line.name}`}
+          onClick={() => onRemove(line.id)}
+        >
+          ×
+        </button>
+      </div>
+    </li>
   );
 }
 
@@ -361,112 +547,10 @@ function Row({ label, value }: { label: string; value: string }) {
   );
 }
 
-function UnknownCard({
-  pending,
-  busy,
-  onDone,
-  onError,
-  onBusy,
-}: {
-  pending: Effect;
-  busy: boolean;
-  onDone: (bill: Bill) => void;
-  onError: (message: string) => void;
-  onBusy: (value: boolean) => void;
-}) {
-  const { t } = useLang();
-  const [price, setPrice] = useState("");
-  const [gst, setGst] = useState("5");
-  const [unit, setUnit] = useState(pending.unit === "g" ? "kg" : pending.unit || "piece");
-
-  async function save() {
-    onBusy(true);
-    try {
-      const bill = await api.addNew({
-        name: pending.name || t.newItem,
-        name_hi: "",
-        aliases: [pending.name || ""],
-        unit: unit === "dozen" ? "piece" : unit,
-        price,
-        gst_rate: gst,
-        category: "other",
-        qty: pending.qty || "1",
-        heard: pending.heard || pending.name || "",
-      });
-      onDone(bill);
-    } catch (error) {
-      onError(error instanceof Error ? error.message : t.saveFailed);
-    } finally {
-      onBusy(false);
-    }
-  }
-
+export function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <div className="px-4 pb-2">
-      <div className="rounded-[24px] bg-white p-3 shadow-paper">
-        <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.notInCatalogue}</p>
-        <p className="mt-1 font-semibold">{pending.heard || pending.name}</p>
-        <label className="mt-3 block text-[13px] text-ink-soft">
-          {t.priceLabel}
-          <input
-            inputMode="decimal"
-            value={price}
-            onChange={(event) => setPrice(event.target.value)}
-            className="mt-1 h-12 w-full rounded-2xl bg-cream px-3 text-[16px] outline-none"
-            placeholder="45"
-          />
-        </label>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {["0", "5", "12", "18"].map((rate) => (
-            <Chip key={rate} active={gst === rate} onClick={() => setGst(rate)}>
-              GST {rate}%
-            </Chip>
-          ))}
-        </div>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {[
-            ["kg", "kg"],
-            ["l", "litre"],
-            ["packet", "packet"],
-            ["piece", "piece"],
-          ].map(([value, label]) => (
-            <Chip key={value} active={unit === value} onClick={() => setUnit(value)}>
-              {label}
-            </Chip>
-          ))}
-        </div>
-        <button
-          type="button"
-          disabled={busy || !price}
-          onClick={() => void save()}
-          className="mt-3 h-12 w-full rounded-full bg-marigold font-semibold text-ink disabled:opacity-50"
-        >
-          {t.addToCatalogue}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`h-10 rounded-full px-3 text-[14px] font-medium ${active ? "bg-ink text-cream" : "bg-cream text-ink"}`}
-    >
+    <button type="button" onClick={onClick} className={`h-10 rounded-full px-3 text-[14px] font-medium ${active ? "bg-ink text-cream" : "bg-cream text-ink"}`}>
       {children}
     </button>
   );
 }
-
-type SpeechRec = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  start: () => void;
-  stop: () => void;
-  onresult: ((event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-};

@@ -2,11 +2,25 @@
 
 Bill Bolo is voice billing for India's small merchants and retailers. A shopkeeper speaks a sale in Hindi, English or Hinglish and gets a correct, GST-itemised bill in seconds, fixes it by voice, and shares it on WhatsApp or as a UPI QR. Kirana shops are the first market. Pharmacies, hardware, stationery, small wholesalers, and dhabas and cafés come next.
 
-![Billing](docs/screenshots/billing.png)
-![Which one? — soap disambiguation](docs/screenshots/disambiguation.png)
-![Hindi mode](docs/screenshots/hindi.png)
-![Catalogue](docs/screenshots/catalogue.png)
-![History](docs/screenshots/history.png)
+The layout is responsive: a two-column voice + bill workspace with a top bar on tablets and desktops, and a single column with bottom tabs on phones.
+
+| Desktop (1440 px) | Phone (390 px) |
+| --- | --- |
+| ![Billing on desktop](docs/screenshots/billing-desktop.png) | ![Billing on phone](docs/screenshots/billing-phone.png) |
+| ![Unknown item with a required rate](docs/screenshots/unknown-rate-desktop.png) | ![Unknown item on phone](docs/screenshots/unknown-rate-phone.png) |
+| ![Follow-up question](docs/screenshots/followup-desktop.png) | ![Follow-up question on phone](docs/screenshots/followup-phone.png) |
+
+More: [tablet](docs/screenshots/billing-tablet.png) · [“Which one?” disambiguation](docs/screenshots/disambiguation-desktop.png) · [catalogue](docs/screenshots/catalogue-desktop.png) · [history](docs/screenshots/history-desktop.png) · [Hindi mode](docs/screenshots/hindi-desktop.png). Regenerate with `node scripts/shoot.mjs` (needs Playwright).
+
+## How the voice flow works
+
+- **Hands-free.** Tap the mic once. It keeps listening; when you pause for about 1.7 s (`SILENCE_MS` in `frontend/src/voice.ts`) the utterance is sent and listening resumes. Recognised text is not echoed on screen; a waveform and a one-line status (“Hearing you…”, “Working on it…”) show what is happening. The mic is muted while the app speaks so it does not hear itself. Tap again to stop. “Type instead” opens a small text box as a fallback.
+- **Unknown items go on the bill.** An item that is not in the catalogue, said with a quantity (“one kilo quinoa”), is added as a line with an empty rate box outlined in red and marked **Rate required**. It is left out of the total, and WhatsApp, UPI and print stay disabled (with the reason shown, and spoken if you say “send the bill”) until every rate is filled. Enter the rate, pick GST, and keep **Save to catalogue** ticked to remember it.
+- **Follow-up questions.** If an utterance is not a billing request or is incomplete, the app asks instead of guessing, on screen and aloud, in the chosen language, and the next answer is applied in context:
+  - small talk or noise (“hello, what's the weather”) → “Sorry, I didn't catch an item. Which items should I add?”
+  - an item with no quantity (“atta”) → “How many kilos of Aashirvaad Atta?” → answer “three”
+  - a quantity with no item (“two”) → “Which item do you want 2 of?” → answer “Maggi”
+  - an ambiguous name (“one soap”) still shows the **Which one?** chips.
 
 **Live demo:** https://bill-bolo.vercel.app (Vercel; open in Chrome for the mic. Demo data resets on cold start.)
 
@@ -16,17 +30,17 @@ Bill Bolo is voice billing for India's small merchants and retailers. A shopkeep
 docker compose up
 ```
 
-Open http://localhost:8080. No API keys. The app opens in **English**; the switcher under the header changes it to **Hinglish** or **हिन्दी**. The text box (“Speak or type”) takes typing or dictation.
+Open http://localhost:8080. No API keys. The app opens in **English**; the switcher under the header changes it to **Hinglish** or **हिन्दी**. Tap the mic once and talk; the order is processed when you pause. “Type instead” opens a text box for typing or dictation.
 
 Try, in order (English mode):
 
-1. `two kilo atta, one Parle-G, three Amul milk` — three lines, ₹178, with what was heard under each.
+1. `two kilo atta, one Parle-G, three Amul milk` — three lines, ₹178.
 2. `no, two milk` — milk quantity becomes 2 (₹150).
 3. `and one soap` — “Which one?” chips (Lifebuoy, Santoor, Lux).
 4. `what's the total` — the total is spoken in en-IN, “Total … rupees”.
 5. `send the bill` — WhatsApp click-to-chat, UPI QR, and print.
 
-`remove atta` removes a line. `new bill` starts a fresh one. An unknown item asks for a price and GST and is saved into the catalogue.
+`remove atta` removes a line. `new bill` starts a fresh one. An unknown item said with a quantity (`one kilo quinoa`) lands on the bill with a red **Rate required** box; it can be saved into the catalogue. A bare item (`atta`) or small talk (`hello`) gets a follow-up question.
 
 The same flow works in Hinglish (`do kilo atta, ek Parle-G, teen Amul doodh` → `nahi, do doodh` → `aur ek soap` → `kitna hua?` → `bill bhejo`) and in Hindi (`दो किलो आटा, एक पारले-जी, तीन अमूल दूध` → `नहीं, दो दूध` → `और एक साबुन` → `कितना हुआ` → `बिल भेजो`).
 
@@ -34,9 +48,9 @@ The same flow works in Hinglish (`do kilo atta, ek Parle-G, teen Amul doodh` →
 
 | Setting | Mic (browser speech recognition) | Spoken replies | UI copy |
 | --- | --- | --- | --- |
-| English (default) | `en-IN` | en-IN voice, e.g. “Total 178 rupees” | English (“Which one?”, “Not in catalogue”) |
-| Hinglish | `hi-IN` | hi-IN voice, e.g. “Kul 178 rupaye” | Roman Hindi (“Kaunsa wala?”, “Catalogue mein nahi”) |
-| Hindi | `hi-IN` | hi-IN voice, e.g. “कुल 178 रुपये” | Devanagari (“कौन सा वाला?”, “कैटलॉग में नहीं”) |
+| English (default) | `en-IN` | en-IN voice, e.g. “Total 178 rupees” | English (“Which one?”, “Rate required”) |
+| Hinglish | `hi-IN` | hi-IN voice, e.g. “Kul 178 rupaye” | Roman Hindi (“Kaunsa wala?”, “Rate zaroori hai”) |
+| Hindi | `hi-IN` | hi-IN voice, e.g. “कुल 178 रुपये” | Devanagari (“कौन सा वाला?”, “रेट ज़रूरी है”) |
 
 - The server default comes from `APP_LANGUAGE` (`en`, `hinglish` or `hi`; default `en`) and is exposed in `GET /api/config`.
 - The header switcher overrides it per device and is saved in `localStorage`. Each request carries `X-Bill-Lang` (or `?lang=`), which sets the reply language for spoken feedback, the spoken total and the WhatsApp bill text.
@@ -111,7 +125,7 @@ Match order:
 
 1. **Exact alias.** The normalised name equals an alias, or the spaceless forms match (`parleg` = `parle g`). One item wins. Two or more items sharing that alias — `soap` and `sabun` are on Lifebuoy, Santoor and Lux — return **Kaunsa wala?** and nothing is added.
 2. **Fuzzy**, only if nothing was exact. Score is the best of `token_sort_ratio` and compact `ratio` against each alias (not token-set, which would score “soap” at 100 inside “lifebuoy soap”). Threshold is 86. If another item is within 6 points, the UI asks instead of guessing.
-3. **Unknown.** Below the threshold, the bill offers to add the item. Price and GST are typed in. They are never invented.
+3. **Unknown.** Below the threshold, an item said with a quantity or unit is added as an unpriced line (rate box required, excluded from totals, sharing blocked). Without a quantity the app asks “How many …?”. Price and GST are typed in; they are never invented.
 
 Corrections (`nahi, do doodh`, `atta hatao`) look at lines already on the open bill first, again by exact alias, so “doodh” updates Amul Taaza even though the printed name is longer.
 
@@ -158,12 +172,14 @@ By language (English and Hindi cases are typed text, Hindi in Devanagari as hi-I
 
 Item accuracy is the share of labelled items that matched the right catalogue row. Quantity accuracy also requires the quantity. Totals correct is the share of utterances whose payable rupee (after round-off) equals the payable of the labelled items at catalogue prices. The run uses the rule-based parser, not an LLM.
 
+Follow-up questions (separate set of non-billing or incomplete utterances: small talk, gibberish, an item with no quantity, a quantity with no item): 100.0% (22/22) asked the expected kind of question and added nothing to the bill.
+
 Failures:
 
-- `en21` “I want one Colgate toothpaste” expected [['colgate', '1']] got []
+- `en21` “I want one Colgate toothpaste” expected [['colgate', '1']] got [['?', '1']]
 <!-- EVAL_END -->
 
-Item accuracy, quantity accuracy and totals-correct are defined in that block. Caveat: the labelled utterances were written by the same team that wrote the parser, and the English and Hindi cases are typed text rather than real speech-recognition output, so treat these as regression numbers, not field accuracy. The one known English failure is kept in the set on purpose. Time-to-bill against typing is not measured.
+Item accuracy, quantity accuracy and totals-correct are defined in that block. Caveat: the labelled utterances were written by the same team that wrote the parser, and the English and Hindi cases are typed text rather than real speech-recognition output, so treat these as regression numbers, not field accuracy. The one known English failure is kept in the set on purpose. The 22 follow-up cases (`eval/clarify.json`) were also written by us; the first run missed 2 (“tell me a joke”, “five hundred grams”), which were then fixed, so their 100% is not an independent measure either. Time-to-bill against typing is not measured.
 
 `make test` runs the pytest suite, including the demo script above.
 

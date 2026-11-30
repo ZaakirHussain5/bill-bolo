@@ -40,7 +40,10 @@ function json(method: string, body: unknown): RequestInit {
 export const api = {
   config: () => send<AppConfig>("/api/config"),
   bill: () => send<Bill>("/api/bill"),
-  say: (text: string) => send<UtteranceResult>("/api/bill/utterance", json("POST", { text })),
+  say: (text: string, context?: Record<string, unknown> | null) =>
+    send<UtteranceResult>("/api/bill/utterance", json("POST", context ? { text, context } : { text })),
+  setRate: (id: number, body: { unit_price?: string; gst_rate?: string; qty?: string; save_to_catalogue?: boolean }) =>
+    send<Bill>(`/api/bill/lines/${id}`, json("PATCH", body)),
   choose: (body: { item_id: number; qty: string; unit?: string | null; heard: string }) =>
     send<Bill>("/api/bill/choose", json("POST", body)),
   addNew: (body: {

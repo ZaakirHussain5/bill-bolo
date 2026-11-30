@@ -32,6 +32,7 @@ from app.models import Bill, Item  # noqa: E402
 from app.parser import parse  # noqa: E402
 
 UTTERANCES = ROOT / "eval" / "utterances.json"
+CLARIFY = ROOT / "eval" / "clarify.json"
 RESULTS = ROOT / "eval" / "results.json"
 README = ROOT / "README.md"
 LANG_NAMES = {"en": "English", "hinglish": "Hinglish", "hi": "Hindi (Devanagari)"}
@@ -103,6 +104,16 @@ def _markdown(result: dict) -> str:
         "The run uses the rule-based parser, not an LLM.",
         "",
     ]
+    clar = result["clarify"]
+    if clar["n"]:
+        lines.extend(
+            [
+                f"Follow-up questions (separate set of non-billing or incomplete utterances: small talk, gibberish, "
+                f"an item with no quantity, a quantity with no item): {clar['accuracy']}% ({clar['correct']}/{clar['n']}) "
+                "asked the expected kind of question and added nothing to the bill.",
+                "",
+            ]
+        )
     if failures:
         lines.append("Failures:")
         lines.append("")
@@ -200,6 +211,22 @@ def main() -> None:
                 )
             db.rollback()
 
+    clarify_cases = json.loads(CLARIFY.read_text()) if CLARIFY.exists() else []
+    clarify_hits = 0
+    clarify_failures = []
+    with dbmod.SessionLocal() as db:
+        for case in clarify_cases:
+            bill = Bill(created_at="2026-11-30T12:00:00+05:30", status="open")
+            db.add(bill)
+            db.flush()
+            out = apply_parsed(db, bill, parse(case["text"]))
+            kinds = [effect.get("kind") for effect in out["effects"] if effect["type"] == "clarify"]
+            if kinds[:1] == [case["kind"]] and not out["bill"].lines:
+                clarify_hits += 1
+            else:
+                clarify_failures.append({"id": case["id"], "text": case["text"], "expected": case["kind"], "got": kinds})
+            db.rollback()
+
     result = {
         "n": len(labelled),
         "expected_items": expected_items,
@@ -221,6 +248,12 @@ def main() -> None:
             for lang, row in per_lang.items()
         },
         "failures": failures,
+        "clarify": {
+            "n": len(clarify_cases),
+            "correct": clarify_hits,
+            "accuracy": _pct(clarify_hits, len(clarify_cases)),
+            "failures": clarify_failures,
+        },
         "parser": "rules",
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -244,6 +277,9 @@ def main() -> None:
             f"  {LANG_NAMES.get(lang, lang)}: N={row['n']} items {row['item_accuracy']}% "
             f"qty {row['quantity_accuracy']}% totals {row['totals_accuracy']}%"
         )
+    print(f"Follow-up questions: {result['clarify']['accuracy']}% ({result['clarify']['correct']}/{result['clarify']['n']})")
+    for failure in result["clarify"]["failures"]:
+        print(f"  {failure['id']}: {failure['text']} expected {failure['expected']} got {failure['got']}")
     print(f"Wrote {RESULTS}")
     if failures:
         print(f"{len(failures)} utterances were not exact")

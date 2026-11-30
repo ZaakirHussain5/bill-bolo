@@ -79,25 +79,29 @@ def test_remove_unknown_catalogue_and_history(client):
 
     unknown = _post(client, "ek kilo quinoa")
     assert any(effect["type"] == "unknown" for effect in unknown["effects"])
-    assert len(unknown["bill"]["lines"]) == 1
+    lines = unknown["bill"]["lines"]
+    assert len(lines) == 2
+    quinoa = next(line for line in lines if line["name"] == "Quinoa")
+    assert quinoa["needs_rate"] is True and quinoa["gross"] is None
+    assert unknown["bill"]["ready"] is False and unknown["bill"]["missing_rates"] == 1
+    assert unknown["bill"]["payable"] == "10.00"  # only Parle-G is priced
+    assert unknown["bill"]["upi_uri"] is None
 
-    added = client.post(
-        "/api/bill/add-new",
-        json={
-            "name": "Quinoa",
-            "name_hi": "क्विनोआ",
-            "aliases": ["quinoa"],
-            "unit": "kg",
-            "price": "220",
-            "gst_rate": "5",
-            "category": "staples",
-            "qty": "1",
-            "heard": "ek kilo quinoa",
-        },
+    blocked = _post(client, "bill bhejo")
+    assert any(effect["type"] == "share_blocked" for effect in blocked["effects"])
+
+    bad = client.patch(f"/api/bill/lines/{quinoa['id']}", json={"unit_price": "-4"})
+    assert bad.status_code == 400
+
+    priced = client.patch(
+        f"/api/bill/lines/{quinoa['id']}",
+        json={"unit_price": "220", "gst_rate": "5", "save_to_catalogue": True},
     )
-    assert added.status_code == 200, added.text
-    names = [line["name"] for line in added.json()["lines"]]
-    assert "Quinoa" in names
+    assert priced.status_code == 200, priced.text
+    body = priced.json()
+    assert body["ready"] is True
+    assert body["payable"] == "230.00"
+    assert body["upi_uri"].startswith("upi://pay?")
 
     catalogue = client.get("/api/catalogue")
     assert catalogue.status_code == 200

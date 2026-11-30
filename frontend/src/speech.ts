@@ -1,6 +1,6 @@
 /** Speak a reply. English uses an en-IN voice; Hinglish and Hindi use hi-IN. */
-export function speak(text: string, locale = "en-IN") {
-  if (!text || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+export function speak(text: string, locale = "en-IN"): Promise<void> {
+  if (!text || typeof window === "undefined" || !("speechSynthesis" in window)) return Promise.resolve();
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = locale;
@@ -12,7 +12,14 @@ export function speak(text: string, locale = "en-IN") {
     voices.find((item) => item.lang.toLowerCase().replace("_", "-") === wanted) ||
     voices.find((item) => item.lang.toLowerCase().startsWith(base));
   if (voice) utterance.voice = voice;
-  window.speechSynthesis.speak(utterance);
+  return new Promise((resolve) => {
+    const done = () => resolve();
+    utterance.onend = done;
+    utterance.onerror = done;
+    // Some browsers never fire onend; do not keep the mic muted forever.
+    window.setTimeout(done, Math.min(12000, 1500 + text.length * 90));
+    window.speechSynthesis.speak(utterance);
+  });
 }
 
 export function unitLabel(unit: string): string {

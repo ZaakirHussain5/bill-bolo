@@ -94,3 +94,41 @@ def test_hindi_parser_shapes():
     assert parse("कितना हुआ")["action"] == "query"
     rows = parse("पाँच किलो चावल और दो लीटर तेल")["items"]
     assert [(r["name"], str(r["qty"]), r["unit"]) for r in rows] == [("chawal", "5", "kg"), ("tel", "2", "l")]
+
+
+def test_followup_questions_and_answers(client):
+    hello = _post(client, "hello, what's the weather")
+    assert hello["clarify"]["kind"] == "no_item"
+    assert hello["speech"] == "Sorry, I didn't catch an item. Which items should I add?"
+    assert hello["bill"]["lines"] == []
+
+    bare = _post(client, "atta")
+    assert bare["clarify"]["kind"] == "need_qty"
+    assert bare["speech"] == "How many kilos of Aashirvaad Atta?"
+    answer = client.post(
+        "/api/bill/utterance", json={"text": "3", "context": bare["clarify"]["context"]}
+    ).json()
+    assert [(line["name"], line["qty"]) for line in answer["bill"]["lines"]] == [("Aashirvaad Atta", "3")]
+    assert answer["clarify"] is None
+
+    qty_only = _post(client, "two")
+    assert qty_only["clarify"]["kind"] == "need_item"
+    assert qty_only["speech"] == "Which item do you want 2 of?"
+    filled = client.post(
+        "/api/bill/utterance", json={"text": "Maggi", "context": qty_only["clarify"]["context"]}
+    ).json()
+    maggi = next(line for line in filled["bill"]["lines"] if line["name"] == "Maggi")
+    assert maggi["qty"] == "2"
+
+
+def test_followup_in_hindi_and_hinglish(client):
+    assert _post(client, "नमस्ते", lang="hi")["speech"] == "माफ़ कीजिए, कोई सामान समझ नहीं आया। क्या जोड़ूँ?"
+    assert _post(client, "do kilo", lang="hinglish")["speech"] == "2 kilo kaunsi cheez chahiye?"
+
+
+def test_unknown_item_goes_on_bill_without_rate(client):
+    first = _post(client, "two kilo quinoa")
+    line = first["bill"]["lines"][0]
+    assert line["name"] == "Quinoa" and line["qty"] == "2" and line["unit"] == "kg"
+    assert line["needs_rate"] is True
+    assert first["speech"] == "Quinoa added. Please enter its rate."

@@ -58,15 +58,15 @@ export function Catalogue({ onError }: { onError: (message: string) => void }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-4 pb-2">
+      <div className="px-4 pb-2 md:flex md:items-center md:gap-4 md:px-6 lg:px-8">
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder={t.searchPlaceholder}
           aria-label="Catalogue search"
-          className="h-12 w-full rounded-full bg-white px-4 text-[16px] shadow-paper outline-none"
+          className="h-12 w-full rounded-full bg-white px-4 text-[16px] shadow-paper outline-none md:max-w-[360px]"
         />
-        <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+        <div className="mt-3 flex gap-2 overflow-x-auto pb-1 md:mt-0 md:flex-wrap md:overflow-visible">
           {FILTERS.map(([id, label]) => (
             <button
               key={id}
@@ -81,21 +81,21 @@ export function Catalogue({ onError }: { onError: (message: string) => void }) {
           ))}
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3 md:px-6 md:pb-6 lg:px-8">
         <button
           type="button"
           onClick={() => setCreating(true)}
-          className="mb-3 h-12 w-full rounded-full bg-marigold font-semibold text-ink"
+          className="mb-3 h-12 w-full rounded-full bg-marigold font-semibold text-ink md:w-auto md:px-6"
         >
           {t.newItem}
         </button>
-        <ul className="space-y-2" data-testid="catalogue-list">
+        <ul className="grid gap-2 md:grid-cols-2 md:gap-3 xl:grid-cols-3" data-testid="catalogue-list">
           {shown.map((item) => (
             <li key={item.id}>
               <button
                 type="button"
                 onClick={() => setEditing(item)}
-                className="flex w-full items-center gap-3 rounded-[22px] bg-white px-3 py-3 text-left shadow-paper"
+                className="flex h-full w-full items-center gap-3 rounded-[22px] bg-white px-3 py-3 text-left shadow-paper transition hover:ring-2 hover:ring-marigold/50 md:px-4 md:py-4"
               >
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">
@@ -195,8 +195,8 @@ function Editor({
   }
 
   return (
-    <div className="fixed inset-0 z-30 flex items-end justify-center bg-ink/40">
-      <div className="max-h-[92dvh] w-full max-w-[440px] overflow-y-auto rounded-t-[28px] bg-cream p-4 pb-[max(16px,env(safe-area-inset-bottom))]">
+    <div className="fixed inset-0 z-30 flex items-end justify-center bg-ink/40 md:items-center md:p-6">
+      <div className="max-h-[92dvh] w-full max-w-[440px] overflow-y-auto rounded-t-[28px] bg-cream p-4 pb-[max(16px,env(safe-area-inset-bottom))] md:max-w-[520px] md:rounded-[28px] md:p-6">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-[20px] font-semibold">{isNew ? t.newItem : t.edit}</h2>
           <button type="button" onClick={onClose} className="h-11 rounded-full px-3 text-ink-soft">
