@@ -1,6 +1,6 @@
 # Bill Bolo
 
-A kirana shopkeeper speaks a sale in Hindi, English or Hinglish and gets a correct, GST-itemised bill in seconds, fixes it by voice, and shares it on WhatsApp or as a UPI QR.
+Bill Bolo is voice billing for India's small merchants and retailers. A shopkeeper speaks a sale in Hindi, English or Hinglish and gets a correct, GST-itemised bill in seconds, fixes it by voice, and shares it on WhatsApp or as a UPI QR. Kirana shops are the first market. Pharmacies, hardware, stationery, small wholesalers, and dhabas and cafés come next.
 
 ![Billing](docs/screenshots/billing.png)
 ![Kaunsa wala — soap disambiguation](docs/screenshots/disambiguation.png)
@@ -149,3 +149,4 @@ Not in this build:
 - Inventory that decrements on each sale
 - Tamil, Bengali and Marathi
 - Wispr Flow’s API, if access is granted
+- WhatsApp voice-note ordering (planned, not built): a customer sends an order as a WhatsApp voice note; the shop forwards it to a Bill Bolo WhatsApp bot (WhatsApp Business Cloud API) that transcribes it and replies with a ready bill.
