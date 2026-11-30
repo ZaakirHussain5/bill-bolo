@@ -34,6 +34,7 @@ from app.parser import parse  # noqa: E402
 UTTERANCES = ROOT / "eval" / "utterances.json"
 RESULTS = ROOT / "eval" / "results.json"
 README = ROOT / "README.md"
+LANG_NAMES = {"en": "English", "hinglish": "Hinglish", "hi": "Hindi (Devanagari)"}
 START = "<!-- EVAL_START -->"
 END = "<!-- EVAL_END -->"
 
@@ -85,6 +86,17 @@ def _markdown(result: dict) -> str:
         f"| Totals correct | {result['totals_accuracy']}% ({result['totals_correct']}/{result['n']}) |",
         f"| Exact utterances | {result['exact_accuracy']}% ({result['exact_utterances']}/{result['n']}) |",
         "",
+        "By language (English and Hindi cases are typed text, Hindi in Devanagari as hi-IN speech recognition returns it):",
+        "",
+        "| Language | N | Item accuracy | Quantity accuracy | Totals correct |",
+        "| --- | --- | --- | --- | --- |",
+        *[
+            f"| {LANG_NAMES.get(lang, lang)} | {row['n']} | {row['item_accuracy']}% ({row['item_correct']}/{row['expected_items']}) "
+            f"| {row['quantity_accuracy']}% ({row['quantity_correct']}/{row['expected_items']}) "
+            f"| {row['totals_accuracy']}% ({row['totals_correct']}/{row['n']}) |"
+            for lang, row in result["by_language"].items()
+        ],
+        "",
         "Item accuracy is the share of labelled items that matched the right catalogue row. "
         "Quantity accuracy also requires the quantity. Totals correct is the share of utterances "
         "whose payable rupee (after round-off) equals the payable of the labelled items at catalogue prices. "
@@ -132,6 +144,7 @@ def main() -> None:
     totals_correct = 0
     exact = 0
     failures = []
+    per_lang: dict[str, dict] = {}
 
     with dbmod.SessionLocal() as db:
         by_slug = {item.slug: item for item in db.scalars(select(Item)).all()}
@@ -160,14 +173,24 @@ def main() -> None:
             # A wrong item with the same price could theoretically match the rupee.
             # Require the payable to match the labelled bill, which fails when items differ.
             total_ok = actual_payable == expected_payable
+            lang = utt.get("lang", "hinglish")
+            bucket = per_lang.setdefault(
+                lang, {"n": 0, "expected_items": 0, "item_correct": 0, "quantity_correct": 0, "totals_correct": 0}
+            )
+            bucket["n"] += 1
+            bucket["expected_items"] += len(expected)
+            bucket["item_correct"] += hit
+            bucket["quantity_correct"] += qty_hit
             if total_ok:
                 totals_correct += 1
+                bucket["totals_correct"] += 1
             if hit == len(expected) and qty_hit == len(expected) and not extras:
                 exact += 1
             else:
                 failures.append(
                     {
                         "id": utt["id"],
+                        "lang": utt.get("lang", "hinglish"),
                         "text": utt["text"],
                         "expected": [[slug, str(qty)] for slug, qty in expected],
                         "predicted": [[slug, str(qty)] for slug, qty in predicted],
@@ -188,6 +211,15 @@ def main() -> None:
         "totals_accuracy": _pct(totals_correct, len(labelled)),
         "exact_utterances": exact,
         "exact_accuracy": _pct(exact, len(labelled)),
+        "by_language": {
+            lang: {
+                **row,
+                "item_accuracy": _pct(row["item_correct"], row["expected_items"]),
+                "quantity_accuracy": _pct(row["quantity_correct"], row["expected_items"]),
+                "totals_accuracy": _pct(row["totals_correct"], row["n"]),
+            }
+            for lang, row in per_lang.items()
+        },
         "failures": failures,
         "parser": "rules",
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -207,6 +239,11 @@ def main() -> None:
         f"Totals correct: {result['totals_accuracy']}% "
         f"({result['totals_correct']}/{result['n']})"
     )
+    for lang, row in result["by_language"].items():
+        print(
+            f"  {LANG_NAMES.get(lang, lang)}: N={row['n']} items {row['item_accuracy']}% "
+            f"qty {row['quantity_accuracy']}% totals {row['totals_accuracy']}%"
+        )
     print(f"Wrote {RESULTS}")
     if failures:
         print(f"{len(failures)} utterances were not exact")

@@ -76,6 +76,13 @@ def static_dir() -> str:
     return env("STATIC_DIR")
 
 
+def app_language() -> str:
+    """en | hinglish | hi. Default English."""
+    from app.i18n import normalize_lang
+
+    return normalize_lang(env("APP_LANGUAGE")) or "en"
+
+
 def public_config() -> dict:
     stt = stt_provider()
     llm = llm_provider()
@@ -85,4 +92,6 @@ def public_config() -> dict:
         "upi_vpa": upi_vpa(),
         "upi_payee": upi_payee(),
         "keys_required": False,
+        "language": app_language(),
+        "languages": ["en", "hinglish", "hi"],
     }

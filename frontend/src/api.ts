@@ -1,5 +1,12 @@
 import type { AppConfig, Bill, BillSummary, CatalogueItem, UtteranceResult } from "./types";
 
+let currentLang = "";
+
+/** Every request tells the server which language to reply in. */
+export function setApiLang(lang: string) {
+  currentLang = lang;
+}
+
 async function parseError(res: Response): Promise<string> {
   try {
     const body = await res.json();
@@ -7,11 +14,17 @@ async function parseError(res: Response): Promise<string> {
   } catch {
     /* ignore */
   }
-  return "Kuch gadbad ho gayi. Dobara koshish karein.";
+  return currentLang === "hinglish"
+    ? "Kuch gadbad ho gayi. Dobara koshish karein."
+    : currentLang === "hi"
+      ? "कुछ गड़बड़ हो गई। दोबारा कोशिश करें।"
+      : "Something went wrong. Please try again.";
 }
 
 async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+  const headers = new Headers(init?.headers);
+  if (currentLang) headers.set("X-Bill-Lang", currentLang);
+  const res = await fetch(path, { ...init, headers });
   if (!res.ok) throw new Error(await parseError(res));
   return res.json() as Promise<T>;
 }

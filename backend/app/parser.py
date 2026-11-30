@@ -1,4 +1,4 @@
-"""Deterministic Hinglish parser. No network, no prices."""
+"""Deterministic parser for English, Hinglish and Hindi. No network, no prices."""
 
 from __future__ import annotations
 
@@ -57,6 +57,18 @@ NUMBER_WORDS: dict[str, Decimal] = {
     "atharah": Decimal(18),
     "unnis": Decimal(19),
     "bees": Decimal(20),
+    "thirteen": Decimal(13),
+    "fourteen": Decimal(14),
+    "fifteen": Decimal(15),
+    "sixteen": Decimal(16),
+    "seventeen": Decimal(17),
+    "eighteen": Decimal(18),
+    "nineteen": Decimal(19),
+    "twenty": Decimal(20),
+    "a": Decimal(1),
+    "an": Decimal(1),
+    "single": Decimal(1),
+    "couple": Decimal(2),
     "aadha": Decimal("0.5"),
     "adha": Decimal("0.5"),
     "aada": Decimal("0.5"),
@@ -116,29 +128,33 @@ SAADE = {"saade", "sade", "saadhe", "sadhe"}
 PAUNE = {"paune", "pauneh"}
 
 FILLER_RE = re.compile(
-    r"\b(mujhe|mujhko|humko|humein|chahiye|chaiye|please|pls|ji|bhaiya|bhai|"
+    r"\b(i want|i need|i d like|i would like|give me|can i have|can i get|add|also|some|more|"
+    r"mujhe|mujhko|humko|humein|chahiye|chaiye|please|pls|ji|bhaiya|bhai|"
     r"dena|lena|lelo|bas|sirf|de do|dedo|kar do|kardo|kar de|karde)\b"
 )
 
 QUERY_RE = re.compile(
     r"\b(kitna hua|kitna huva|kitna huaa|kitne ka hua|kitne ki|total kya|total bata|"
     r"bill kitna|kul kitna|kitna bana|kitna pada|how much|what is the total|"
-    r"whats the total|what s the total)\b"
+    r"whats the total|what s the total|how much is it|how much now|total please|tell me the total|"
+    r"kitna hai)\b"
 )
 SHARE_RE = re.compile(
     r"\b(bill bhejo|bill bhej do|bill bhej|whatsapp|whats app|share karo|"
-    r"share the bill|bill share)\b"
+    r"share the bill|bill share|send bill|send the bill|send it|share bill|bill send|"
+    r"send on whatsapp|print bill)\b"
 )
 CLEAR_RE = re.compile(
     r"\b(naya bill|new bill|clear bill|reset|sab hatao|bill khatam|start over)\b"
 )
 REMOVE_RE = re.compile(
-    r"\b(hatao|hata do|hatado|hata de|nikaal do|nikal do|nikaalo|nikalo|remove|delete)\b"
+    r"\b(hatao|hata do|hatado|hata de|nikaal do|nikal do|nikaalo|nikalo|remove|delete|take out|"
+    r"cancel|drop)\b"
 )
-UPDATE_RE = re.compile(r"^(nahi|nahin|nai|galat|sorry)\b")
-CHANGE_RE = re.compile(r"\b(badal do|badal|change kar|ki jagah)\b")
+UPDATE_RE = re.compile(r"^(nahi|nahin|nai|galat|sorry|no|nope|actually|wait)\b")
+CHANGE_RE = re.compile(r"\b(badal do|badal|change kar|ki jagah|make it|make that|make|change it to|change to|change|instead)\b")
 
-EDGE_WORDS = {"of", "the", "a", "an", "ka", "ki", "ke", "wala", "wali", "wale"}
+EDGE_WORDS = {"of", "the", "a", "an", "ka", "ki", "ke", "wala", "wali", "wale", "to", "it", "please", "more"}
 
 
 def canonical_unit(unit: str | None) -> str | None:
@@ -190,25 +206,33 @@ def _strip_action(original: str, action: str) -> str:
     text = original.strip()
     if action == "update":
         text = re.sub(
-            r"^\s*(nahi|nahin|nai|galat|sorry|नहीं)\s*,?\s*",
+            r"^\s*((nahi|nahin|nai|galat|sorry|no|nope|actually|wait|नहीं|नही)\s*,?\s*)+",
             "",
             text,
             count=1,
             flags=re.I,
         )
-        text = re.sub(r"\b(badal do|badal|change kar|ki jagah)\b", " ", text, flags=re.I)
-    if action == "remove":
         text = re.sub(
-            r"\b(hatao|hata do|hatado|hata de|nikaal do|nikal do|nikaalo|nikalo|remove|delete|हटाओ)\b",
+            r"\b(badal do|badal|change kar|ki jagah|make it|make that|make|change it to|change to|change|"
+            r"instead|it should be|should be)\b",
             " ",
             text,
             flags=re.I,
         )
-    text = re.sub(r"^\s*(aur|and|plus|और)\s+", "", text, count=1, flags=re.I)
+    if action == "remove":
+        text = re.sub(
+            r"(\b(hatao|hata do|hatado|hata de|nikaal do|nikal do|nikaalo|nikalo|remove|delete|take out|cancel|drop)\b|हटाओ|हटा दो|निकालो)",
+            " ",
+            text,
+            flags=re.I,
+        )
+    text = re.sub(r"^\s*(aur|and|plus|also|add|और)\s+", "", text, count=1, flags=re.I)
     return text.strip(" ,")
 
 
 def split_chunks(text: str) -> list[str]:
+    # "one and a half kilo" is a quantity, not two items.
+    text = re.sub(r"\b([a-z0-9.]+)\s+and\s+(?:a\s+)?half\b", r"saade \1", text, flags=re.I)
     text = re.sub(r"\s*(?:,|&|\||।)\s*", " | ", text)
     text = re.sub(r"\s+aur\s+", " | ", text, flags=re.I)
     text = re.sub(r"\s+and\s+", " | ", text, flags=re.I)

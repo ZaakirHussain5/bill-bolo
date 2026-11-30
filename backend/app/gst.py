@@ -106,6 +106,8 @@ def price_bill(lines: list[dict]) -> dict:
     }
 
 
-def rupee_speech(payable: Decimal) -> str:
+def rupee_speech(payable: Decimal, lang: str | None = None) -> str:
+    from app.i18n import t
+
     n = int(D(payable).quantize(RUPEE, rounding=ROUND_HALF_UP))
-    return f"Kul {n} rupaye"
+    return t("total", lang, n=n)

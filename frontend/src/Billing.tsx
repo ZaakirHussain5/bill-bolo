@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { MicIcon, SendIcon } from "./icons";
-import { rupee, speakHindi, unitLabel } from "./speech";
+import { speechLocale, useLang } from "./i18n";
+import { rupee, speak, unitLabel } from "./speech";
 import type { AppConfig, Bill, Effect } from "./types";
 
 type Props = {
@@ -15,6 +16,9 @@ type Props = {
 };
 
 export function Billing({ bill, config, pending, onBill, onPending, onShare, onError }: Props) {
+  const { lang, t } = useLang();
+  const locale = speechLocale(lang);
+  const say = (line: string) => speak(line, locale);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
@@ -41,9 +45,9 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       const unknown = result.effects.find((effect) => effect.type === "unknown");
       onPending(ambiguous || unknown || null);
       if (result.effects.some((effect) => effect.type === "share")) onShare(result.bill);
-      if (result.speech) speakHindi(result.speech);
+      if (result.speech) say(result.speech);
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Samajh nahi aaya");
+      onError(error instanceof Error ? error.message : t.didntGet);
     } finally {
       setBusy(false);
     }
@@ -66,11 +70,11 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       };
       const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
       if (!Ctor) {
-        onError("Is browser mein mic nahi chalta. Neeche likh ke bhej do.");
+        onError(t.noBrowserMic);
         return;
       }
       const rec = new Ctor();
-      rec.lang = "hi-IN";
+      rec.lang = locale;
       rec.continuous = true;
       rec.interimResults = true;
       let finalText = "";
@@ -84,7 +88,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
         setPreview((finalText + interim).trim());
       };
       rec.onerror = () => {
-        if (!finalText.trim()) onError("Mic nahi chala. Type kar sakte ho.");
+        if (!finalText.trim()) onError(t.micFailed);
       };
       rec.onend = () => {
         setListening(false);
@@ -112,7 +116,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           .transcribe(blob)
           .then((result) => {
             if (result.text) void submit(result.text);
-            else onError("Kuch suna nahi. Dobara boliye.");
+            else onError(t.heardNothing);
           })
           .catch((error: unknown) => onError(error instanceof Error ? error.message : "STT fail"));
       };
@@ -120,7 +124,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       setListening(true);
       recorder.start();
     } catch {
-      onError("Mic ki ijazat nahi mili. Likh ke bhej do.");
+      onError(t.micDenied);
     }
   }
 
@@ -156,9 +160,9 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       });
       onBill(next);
       onPending(null);
-      speakHindi("Jod diya");
+      say(t.sayAdded);
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Add nahi hua");
+      onError(error instanceof Error ? error.message : t.addFailed);
     } finally {
       setBusy(false);
     }
@@ -168,7 +172,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     try {
       onBill(await api.removeLine(id));
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Hata nahi");
+      onError(error instanceof Error ? error.message : t.removeFailed);
     }
   }
 
@@ -183,7 +187,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
   return (
     <>
       <div className="px-4 pb-1 pt-1">
-        <p className="text-[11px] font-semibold tracking-[0.18em] text-ink-soft">KUL</p>
+        <p className="text-[11px] font-semibold tracking-[0.18em] text-ink-soft">{t.total}</p>
         <div className="flex items-end justify-between">
           <p className="tabular text-[52px] font-medium leading-none tracking-tight" data-testid="payable">
             <span className="mr-1 text-[28px] text-marigold">₹</span>
@@ -192,7 +196,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           <p className="pb-1 text-right text-[13px] text-ink-soft">
             Bill #{bill.id}
             <br />
-            {count === 0 ? "Khali bill" : count === 1 ? "1 cheez" : `${count} cheezein`}
+            {count === 0 ? t.emptyBill : count === 1 ? t.oneItem : t.nItems(count)}
           </p>
         </div>
         <p className="text-[12px] text-ink-soft">{mode}</p>
@@ -202,11 +206,11 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
         <div className="rounded-[28px] bg-white px-4 py-4 shadow-paper" data-testid="bill-lines">
           {count === 0 ? (
             <div className="px-1 py-6 text-center">
-              <p className="text-[13px] font-semibold uppercase tracking-[0.16em] text-marigold">Boliye</p>
+              <p className="text-[13px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.sayPrompt}</p>
               <p className="mt-2 text-[20px] font-medium leading-snug">
-                “do kilo atta, ek Parle-G, teen Amul doodh”
+                {t.example}
               </p>
-              <p className="mt-3 text-[14px] text-ink-soft">Hindi, English ya Hinglish. Galat ho to “nahi, do doodh” bol dena.</p>
+              <p className="mt-3 text-[14px] text-ink-soft">{t.exampleHint}</p>
             </div>
           ) : (
             <>
@@ -230,12 +234,12 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
                         <p className="text-[13px] text-ink-soft">
                           {unitLabel(line.unit)} · {rupee(line.unit_price, true)} · GST {line.gst_rate}%
                         </p>
-                        {line.heard ? <p className="text-[12px] italic text-[#9A6B2F]">suna · {line.heard}</p> : null}
+                        {line.heard ? <p className="text-[12px] italic text-[#9A6B2F]">{t.heard} · {line.heard}</p> : null}
                       </div>
                       <button
                         type="button"
                         className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[20px] text-ink-soft"
-                        aria-label={`Hatao ${line.name}`}
+                        aria-label={`${t.remove} ${line.name}`}
                         onClick={() => void remove(line.id)}
                       >
                         ×
@@ -263,7 +267,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       {pending?.type === "ambiguous" ? (
         <div className="px-4 pb-2" data-testid="disambiguation">
           <div className="rounded-[24px] border border-marigold/60 bg-[#FFF8EC] p-3">
-            <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-[#C47E12]">Kaunsa wala?</p>
+            <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-[#C47E12]">{t.whichOne}</p>
             <p className="mt-1 text-[15px] font-medium">“{pending.heard || pending.name}”</p>
             <div className="mt-3 flex flex-wrap gap-2">
               {(pending.candidates || []).map((candidate) => (
@@ -292,7 +296,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           onDone={(next) => {
             onBill(next);
             onPending(null);
-            speakHindi("Catalogue mein jod diya");
+            say(t.sayAddedToCatalogue);
           }}
           onError={onError}
           onBusy={setBusy}
@@ -310,15 +314,15 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           <input
             value={listening ? preview || text : text}
             onChange={(event) => setText(event.target.value)}
-            placeholder="bol ke ya likh ke"
-            aria-label="bol ke ya likh ke"
+            placeholder={t.placeholder}
+            aria-label={t.placeholder}
             className="h-11 min-w-0 flex-1 bg-transparent px-3 text-[16px] outline-none placeholder:text-ink-soft/70"
             data-testid="utterance"
           />
           <button
             type="submit"
             className="grid h-11 w-11 place-items-center rounded-full bg-ink text-cream"
-            aria-label="Bhejo"
+            aria-label={t.send}
             disabled={busy}
           >
             <SendIcon />
@@ -330,7 +334,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
             className={`grid h-[76px] w-[76px] place-items-center rounded-full text-ink touch-none ${
               listening ? "bg-ink text-marigold shadow-paper" : "bg-marigold shadow-mic"
             }`}
-            aria-label={listening ? "Ruko" : "Boliye"}
+            aria-label={listening ? t.stop : t.speak}
             aria-pressed={listening}
             data-testid="mic"
             onPointerDown={onPointerDown}
@@ -340,7 +344,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
             <MicIcon className="h-8 w-8" />
           </button>
           <p className="mt-2 text-[12px] font-medium text-ink-soft">
-            {listening ? "Sun raha hoon…" : "Daba ke boliye"}
+            {listening ? t.listening : t.holdToSpeak}
           </p>
         </div>
       </div>
@@ -370,6 +374,7 @@ function UnknownCard({
   onError: (message: string) => void;
   onBusy: (value: boolean) => void;
 }) {
+  const { t } = useLang();
   const [price, setPrice] = useState("");
   const [gst, setGst] = useState("5");
   const [unit, setUnit] = useState(pending.unit === "g" ? "kg" : pending.unit || "piece");
@@ -378,7 +383,7 @@ function UnknownCard({
     onBusy(true);
     try {
       const bill = await api.addNew({
-        name: pending.name || "Nayi cheez",
+        name: pending.name || t.newItem,
         name_hi: "",
         aliases: [pending.name || ""],
         unit: unit === "dozen" ? "piece" : unit,
@@ -390,7 +395,7 @@ function UnknownCard({
       });
       onDone(bill);
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Save nahi hua");
+      onError(error instanceof Error ? error.message : t.saveFailed);
     } finally {
       onBusy(false);
     }
@@ -399,10 +404,10 @@ function UnknownCard({
   return (
     <div className="px-4 pb-2">
       <div className="rounded-[24px] bg-white p-3 shadow-paper">
-        <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-marigold">Catalogue mein nahi</p>
+        <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.notInCatalogue}</p>
         <p className="mt-1 font-semibold">{pending.heard || pending.name}</p>
         <label className="mt-3 block text-[13px] text-ink-soft">
-          Daam (GST included)
+          {t.priceLabel}
           <input
             inputMode="decimal"
             value={price}
@@ -436,7 +441,7 @@ function UnknownCard({
           onClick={() => void save()}
           className="mt-3 h-12 w-full rounded-full bg-marigold font-semibold text-ink disabled:opacity-50"
         >
-          Catalogue mein jodo
+          {t.addToCatalogue}
         </button>
       </div>
     </div>

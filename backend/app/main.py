@@ -27,6 +27,7 @@ from app.billing import (
 from app.config import public_config, static_dir, stt_provider
 from app.db import get_db, init_db
 from app.gst import D
+from app.i18n import reset_lang, set_lang
 from app.llm import parse_utterance
 from app.models import Bill, Item
 from app.parser import canonical_unit
@@ -102,9 +103,38 @@ def _item_dict(item: Item) -> dict:
     }
 
 
+class LanguageMiddleware:
+    """Pick the reply language per request from X-Bill-Lang or ?lang=."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        chosen = None
+        for key, value in scope.get("headers") or []:
+            if key == b"x-bill-lang":
+                chosen = value.decode("latin-1")
+                break
+        if chosen is None:
+            from urllib.parse import parse_qs
+
+            query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+            if query.get("lang"):
+                chosen = query["lang"][0]
+        token = set_lang(chosen)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            reset_lang(token)
+
+
 def create_app() -> FastAPI:
     init_db()
     app = FastAPI(title="Bill Bolo", version="1.0.0")
+    app.add_middleware(LanguageMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

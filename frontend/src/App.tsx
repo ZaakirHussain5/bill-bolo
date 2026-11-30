@@ -1,14 +1,21 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api } from "./api";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { api, setApiLang } from "./api";
 import { Billing } from "./Billing";
 import { Catalogue } from "./Catalogue";
 import { History } from "./History";
 import { Receipt } from "./Receipt";
 import { BillIcon, ClockIcon, MicIcon, ShelfIcon } from "./icons";
+import { LANGS, LangContext, STRINGS, isLang, storeLang, storedLang, useLang, type Lang } from "./i18n";
 import { rupee } from "./speech";
 import type { AppConfig, Bill, Effect, Screen } from "./types";
 
+const initialLang = storedLang();
+setApiLang(initialLang ?? "");
+
 export function App() {
+  const [lang, setLang] = useState<Lang>(initialLang ?? "en");
+  const t = STRINGS[lang];
+  const langValue = useMemo(() => ({ lang, t }), [lang, t]);
   const [screen, setScreen] = useState<Screen>("billing");
   const [bill, setBill] = useState<Bill | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -19,11 +26,35 @@ export function App() {
   useEffect(() => {
     void Promise.all([api.bill(), api.config()])
       .then(([nextBill, nextConfig]) => {
-        setBill(nextBill);
         setConfig(nextConfig);
+        if (!initialLang && isLang(nextConfig.language) && nextConfig.language !== "en") {
+          setApiLang(nextConfig.language);
+          setLang(nextConfig.language);
+          void api.bill().then(setBill);
+        } else {
+          setBill(nextBill);
+        }
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "App nahi khula"));
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : STRINGS[lang].appFailed));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  function changeLang(next: Lang) {
+    if (next === lang) return;
+    setLang(next);
+    setApiLang(next);
+    storeLang(next);
+    setError("");
+    // Refetch so the WhatsApp text and spoken total follow the new language.
+    void api
+      .bill()
+      .then(setBill)
+      .catch(() => undefined);
+  }
+
+  useEffect(() => {
+    document.documentElement.lang = lang === "en" ? "en-IN" : lang === "hi" ? "hi" : "hi-Latn";
+  }, [lang]);
 
   const onError = useCallback((message: string) => setError(message), []);
 
@@ -33,11 +64,12 @@ export function App() {
       setPending(null);
       setScreen("billing");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Naya bill nahi bana");
+      setError(err instanceof Error ? err.message : t.newBillFailed);
     }
   }
 
   return (
+    <LangContext.Provider value={langValue}>
     <div className="min-h-dvh text-ink">
       <div className="no-print mx-auto flex h-dvh w-full max-w-[440px] flex-col bg-cream">
         <header className="flex items-center gap-3 px-4 pb-2 pt-[max(12px,env(safe-area-inset-top))]">
@@ -46,19 +78,22 @@ export function App() {
           </div>
           <div className="min-w-0 flex-1">
             <h1 className="text-[17px] font-semibold leading-none tracking-tight">Bill Bolo</h1>
-            <p className="mt-1 text-[12px] text-ink-soft">Boliye, bill ban jayega</p>
+            <p className="mt-1 truncate text-[12px] text-ink-soft">{t.tagline}</p>
           </div>
           {screen === "billing" && bill ? (
             <div className="flex items-center gap-1">
               <button type="button" onClick={() => setShare(bill)} className="h-11 rounded-full px-3 text-[14px] font-semibold">
-                Share
+                {t.share}
               </button>
               <button type="button" onClick={() => void newBill()} className="h-11 rounded-full bg-white px-3 text-[14px] font-semibold shadow-paper">
-                Naya
+                {t.newBill}
               </button>
             </div>
           ) : null}
         </header>
+        <div className="px-4 pb-2">
+          <LanguageSwitch value={lang} onChange={changeLang} label={t.language} />
+        </div>
 
         {error ? (
           <button
@@ -71,7 +106,7 @@ export function App() {
         ) : null}
 
         {!bill || !config ? (
-          <div className="grid flex-1 place-items-center text-ink-soft">Bill khul raha hai…</div>
+          <div className="grid flex-1 place-items-center text-ink-soft">{t.loading}</div>
         ) : screen === "billing" ? (
           <Billing
             bill={bill}
@@ -97,16 +132,16 @@ export function App() {
         )}
 
         <nav className="grid grid-cols-3 border-t border-ink/10 bg-cream pb-[max(8px,env(safe-area-inset-bottom))] pt-1">
-          <Tab id="billing" label="Billing" hi="बिल" active={screen === "billing"} onClick={() => setScreen("billing")} icon={<BillIcon />} />
+          <Tab id="billing" label={t.tabBilling} hi={t.tabBillingSub} active={screen === "billing"} onClick={() => setScreen("billing")} icon={<BillIcon />} />
           <Tab
             id="catalogue"
-            label="Catalogue"
-            hi="सामान"
+            label={t.tabCatalogue}
+            hi={t.tabCatalogueSub}
             active={screen === "catalogue"}
             onClick={() => setScreen("catalogue")}
             icon={<ShelfIcon />}
           />
-          <Tab id="history" label="History" hi="पुराने" active={screen === "history"} onClick={() => setScreen("history")} icon={<ClockIcon />} />
+          <Tab id="history" label={t.tabHistory} hi={t.tabHistorySub} active={screen === "history"} onClick={() => setScreen("history")} icon={<ClockIcon />} />
         </nav>
       </div>
 
@@ -116,6 +151,37 @@ export function App() {
           <Receipt bill={bill} />
         </div>
       ) : null}
+    </div>
+    </LangContext.Provider>
+  );
+}
+
+function LanguageSwitch({ value, onChange, label }: { value: Lang; onChange: (lang: Lang) => void; label: string }) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      data-testid="language-switch"
+      className="grid grid-cols-3 gap-1 rounded-full bg-white p-1 shadow-paper"
+    >
+      {LANGS.map((option) => {
+        const active = option.id === value;
+        return (
+          <button
+            key={option.id}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            data-testid={`lang-${option.id}`}
+            onClick={() => onChange(option.id)}
+            className={`h-9 rounded-full text-[13px] font-semibold transition-colors ${
+              active ? "bg-ink text-cream shadow-sm" : "text-ink-soft hover:text-ink"
+            }`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -155,13 +221,14 @@ function Tab({
 }
 
 function ShareSheet({ bill, onClose }: { bill: Bill; onClose: () => void }) {
+  const { t } = useLang();
   return (
     <div className="no-print fixed inset-0 z-40 flex items-end justify-center bg-ink/40" data-testid="share-sheet">
       <div className="max-h-[92dvh] w-full max-w-[440px] overflow-y-auto rounded-t-[28px] bg-cream p-4 pb-[max(16px,env(safe-area-inset-bottom))]">
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-[20px] font-semibold">Bill bhejo</h2>
+          <h2 className="text-[20px] font-semibold">{t.sendBill}</h2>
           <button type="button" onClick={onClose} className="h-11 rounded-full px-3 text-ink-soft">
-            Band
+            {t.close}
           </button>
         </div>
         <div className="rounded-[24px] bg-white p-4 shadow-paper">
@@ -181,7 +248,7 @@ function ShareSheet({ bill, onClose }: { bill: Bill; onClose: () => void }) {
             onClick={() => window.print()}
             className="h-12 rounded-full bg-ink text-[15px] font-semibold text-cream"
           >
-            Print
+            {t.print}
           </button>
         </div>
         <div className="mt-3 rounded-[24px] bg-white p-4 text-center shadow-paper">
@@ -192,7 +259,7 @@ function ShareSheet({ bill, onClose }: { bill: Bill; onClose: () => void }) {
               dangerouslySetInnerHTML={{ __html: bill.qr_svg }}
             />
           ) : (
-            <p className="mt-2 text-[14px] text-ink-soft">UPI VPA set nahi hai</p>
+            <p className="mt-2 text-[14px] text-ink-soft">{t.noVpa}</p>
           )}
           <p className="mt-2 text-[14px] font-medium">{vpaFrom(bill.upi_uri)}</p>
           <p className="tabular text-[18px] font-semibold">{rupee(bill.payable_rupees)}</p>

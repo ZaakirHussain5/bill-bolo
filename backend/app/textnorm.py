@@ -26,6 +26,48 @@ PHRASES: dict[str, str] = {
     "आठ": "aath",
     "नौ": "nau",
     "दस": "das",
+    "छः": "chhe",
+    "छे": "chhe",
+    "ग्यारह": "gyarah",
+    "बारह": "barah",
+    "तेरह": "terah",
+    "चौदह": "chaudah",
+    "पंद्रह": "pandrah",
+    "सोलह": "solah",
+    "सत्रह": "satrah",
+    "अठारह": "atharah",
+    "उन्नीस": "unnis",
+    "बीस": "bees",
+    "किलोग्राम": "kilo",
+    "केजी": "kg",
+    "लिटर": "litre",
+    "पैकेट्स": "packet",
+    "पीस": "piece",
+    "डेढ": "dedh",
+    "चावल": "chawal",
+    "नमक": "namak",
+    "तेल": "tel",
+    "चाय": "chai",
+    "ब्रेड": "bread",
+    "मक्खन": "makhan",
+    "दही": "dahi",
+    "पनीर": "paneer",
+    "आलू": "aloo",
+    "प्याज": "pyaz",
+    "प्याज़": "pyaz",
+    "टमाटर": "tamatar",
+    "सूजी": "suji",
+    "बेसन": "besan",
+    "मैदा": "maida",
+    "हल्दी": "haldi",
+    "जीरा": "jeera",
+    "पारले": "parle",
+    "लक्स": "lux",
+    "संतूर": "santoor",
+    "सर्फ": "surf",
+    "कोलगेट": "colgate",
+    "मिल्क": "milk",
+    "सोप": "soap",
     "किलो": "kilo",
     "ग्राम": "gram",
     "लीटर": "litre",
@@ -40,6 +82,11 @@ PHRASES: dict[str, str] = {
     "अण्डे": "ande",
     "और": "aur",
     "नहीं": "nahi",
+    "नही": "nahi",
+    "निकालो": "nikalo",
+    "भेज": "bhej",
+    "भेजिए": "bhejo",
+    "नया": "naya",
     "हटाओ": "hatao",
     "कितना": "kitna",
     "हुआ": "hua",
@@ -164,9 +211,24 @@ def transliterate(text: str) -> str:
     return "".join(out)
 
 
+# Multi-word Devanagari phrases, replaced before token lookup.
+MULTI: list[tuple[str, str]] = [
+    ("पारले-जी", "parle g"),
+    ("पारले जी", "parle g"),
+    ("पार्ले जी", "parle g"),
+    ("पार्ले-जी", "parle g"),
+    ("बिल भेजो", "bill bhejo"),
+    ("बिल भेज दो", "bill bhejo"),
+    ("कितना हुआ", "kitna hua"),
+    ("नया बिल", "naya bill"),
+]
+
+
 def romanize(text: str) -> str:
     text = (text or "").translate(DEV_DIGITS)
-    parts = re.split(r"(\s+)", text)
+    for src, dst in MULTI:
+        text = text.replace(src, dst)
+    parts = re.split(r"([\s,।?!]+)", text)
     text = "".join(PHRASES.get(part, part) for part in parts)
     return transliterate(text)
 

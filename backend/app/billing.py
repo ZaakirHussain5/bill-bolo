@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import upi_payee, upi_vpa
+from app.i18n import t
 from app.gst import D, money_str, price_bill, qty_str, rupee_speech
 from app.matcher import find_bill_line, match_item
 from app.models import Bill, BillLine, Item, Setting
@@ -138,13 +139,13 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict) -> dict:
         return {"bill": bill, "effects": effects, "speech": speech, "action": action}
 
     if action == "share":
-        speech = "Bill taiyar hai"
+        speech = t("share")
         effects.append({"type": "share", "speech": speech})
         return {"bill": bill, "effects": effects, "speech": speech, "action": action}
 
     if action == "clear":
         bill = start_new_bill(db)
-        speech = "Naya bill shuru"
+        speech = t("clear")
         effects.append({"type": "clear", "speech": speech})
         return {"bill": bill, "effects": effects, "speech": speech, "action": action}
 
@@ -268,21 +269,20 @@ def _speech(action: str, effects: list[dict], bill: Bill) -> str:
     removed = [effect for effect in effects if effect["type"] == "removed"]
     unknown = [effect for effect in effects if effect["type"] == "unknown"]
     if ambiguous and not added and not updated:
-        return "Kaunsa wala?"
+        return t("which")
     if action == "update" and len(updated) == 1 and not ambiguous:
         row = updated[0]
-        return f"{row['name']} {row['qty']} kar diya"
+        return t("updated", name=row["name"], qty=row["qty"])
     if removed and not added and not ambiguous:
-        return f"{removed[0]['name']} hata diya"
+        return t("removed", name=removed[0]["name"])
     if unknown and not added and not ambiguous:
-        return f"{unknown[0]['name']} catalogue mein nahi hai"
+        return t("unknown", name=unknown[0]["name"])
     if added and not ambiguous:
         n = len(added)
-        words = {1: "Ek cheez", 2: "Do cheezein", 3: "Teen cheezein", 4: "Char cheezein"}
-        return f"{words.get(n, str(n) + ' cheezein')} jod di"
+        return t("added_1") if n == 1 else t("added_n", n=n)
     if ambiguous:
-        return "Kaunsa wala?"
-    return "Samajh nahi aaya. Dobara boliye."
+        return t("which")
+    return t("didnt_get")
 
 
 def _totals(bill: Bill) -> dict:
@@ -340,7 +340,7 @@ def whatsapp_text(bill: Bill, totals: dict) -> str:
             f"GST {rate}%  taxable ₹{money_str(row['taxable'])}  CGST ₹{money_str(row['cgst'])}  SGST ₹{money_str(row['sgst'])}"
         )
     lines.append(f"Round off ₹{money_str(totals['round_off'])}")
-    lines.append(f"Kul ₹{int(totals['payable'])}")
+    lines.append(f"{t('total_label')} ₹{int(totals['payable'])}")
     vpa = upi_vpa()
     if vpa:
         lines.append(f"UPI: {vpa}")

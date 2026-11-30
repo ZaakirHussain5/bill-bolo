@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import stt_model, stt_provider
+from app.i18n import current_lang
 from app.models import Item
 
 log = logging.getLogger("billbolo.stt")
@@ -41,7 +42,7 @@ def _sarvam(audio: bytes, filename: str, content_type: str | None, hints: list[s
     data = {
         "model": stt_model() or "saaras:v4",
         "mode": "transcribe",
-        "language_code": "hi-IN",
+        "language_code": "en-IN" if current_lang() == "en" else "hi-IN",
     }
     # keyterms is a JSON list on Saaras v4.
     if hints:
@@ -71,8 +72,7 @@ def _openai(audio: bytes, filename: str, content_type: str | None, hints: list[s
     data = [
         ("model", stt_model() or "gpt-transcribe"),
         ("response_format", "json"),
-        ("languages[]", "hi"),
-        ("languages[]", "en"),
+        *([("languages[]", "en"), ("languages[]", "hi")] if current_lang() == "en" else [("languages[]", "hi"), ("languages[]", "en")]),
     ]
     for hint in hints[:20]:
         # gpt-transcribe keyword hints. One term per field, no newlines.

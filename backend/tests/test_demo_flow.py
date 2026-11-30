@@ -1,8 +1,8 @@
 """The hackathon demo, with no API keys: parse, match, price, share."""
 
 
-def _post(client, text):
-    response = client.post("/api/bill/utterance", json={"text": text})
+def _post(client, text, lang="hinglish"):
+    response = client.post("/api/bill/utterance", json={"text": text}, headers={"X-Bill-Lang": lang})
     assert response.status_code == 200, response.text
     return response.json()
 

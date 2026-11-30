@@ -58,3 +58,8 @@ button {
     padding: 24px;
   }
 }
+
+/* Letter-spacing breaks Devanagari conjuncts; drop it in Hindi mode. */
+html[lang="hi"] [class*="tracking-"] {
+  letter-spacing: 0 !important;
+}

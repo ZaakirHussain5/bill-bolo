@@ -1,10 +1,16 @@
-export function speakHindi(text: string) {
+/** Speak a reply. English uses an en-IN voice; Hinglish and Hindi use hi-IN. */
+export function speak(text: string, locale = "en-IN") {
   if (!text || typeof window === "undefined" || !("speechSynthesis" in window)) return;
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = "hi-IN";
+  utterance.lang = locale;
   utterance.rate = 1;
-  const voice = window.speechSynthesis.getVoices().find((item) => item.lang.toLowerCase().startsWith("hi"));
+  const voices = window.speechSynthesis.getVoices();
+  const wanted = locale.toLowerCase();
+  const base = wanted.split("-")[0];
+  const voice =
+    voices.find((item) => item.lang.toLowerCase().replace("_", "-") === wanted) ||
+    voices.find((item) => item.lang.toLowerCase().startsWith(base));
   if (voice) utterance.voice = voice;
   window.speechSynthesis.speak(utterance);
 }

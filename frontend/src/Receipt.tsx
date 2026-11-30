@@ -1,11 +1,13 @@
 import type { Bill } from "./types";
+import { useLang } from "./i18n";
 import { rupee, unitLabel } from "./speech";
 
 export function Receipt({ bill }: { bill: Bill }) {
+  const { t } = useLang();
   return (
     <article className="text-ink">
       <header className="border-b border-dashed border-ink/20 pb-3 text-center">
-        <p className="text-[11px] font-semibold tracking-[0.22em] text-marigold">KIRANA</p>
+        <p className="text-[11px] font-semibold tracking-[0.22em] text-marigold">{t.receiptKicker}</p>
         <h2 className="text-[22px] font-semibold tracking-tight">Bill Bolo</h2>
         <p className="text-[13px] text-ink-soft">
           Bill #{bill.id} · {bill.day_label} · {bill.time_label}
@@ -24,7 +26,7 @@ export function Receipt({ bill }: { bill: Bill }) {
             <p className="text-[13px] text-ink-soft">
               {line.qty} {unitLabel(line.unit)} × {rupee(line.unit_price, true)} · GST {line.gst_rate}%
             </p>
-            {line.heard ? <p className="text-[12px] italic text-[#9A6B2F]">suna · {line.heard}</p> : null}
+            {line.heard ? <p className="text-[12px] italic text-[#9A6B2F]">{t.heard} · {line.heard}</p> : null}
           </li>
         ))}
       </ul>
@@ -46,11 +48,11 @@ export function Receipt({ bill }: { bill: Bill }) {
           <dd className="tabular">{rupee(bill.round_off, true)}</dd>
         </div>
         <div className="flex items-baseline justify-between border-t border-ink/15 pt-2 text-[18px] font-semibold">
-          <dt>Kul</dt>
+          <dt>{t.totalWord}</dt>
           <dd className="tabular">{rupee(bill.payable_rupees)}</dd>
         </div>
       </dl>
-      <p className="mt-3 text-center text-[11px] text-ink-soft">Prices include GST. CGST and SGST are equal shares.</p>
+      <p className="mt-3 text-center text-[11px] text-ink-soft">{t.gstNote}</p>
     </article>
   );
 }

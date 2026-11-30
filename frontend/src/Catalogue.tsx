@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "./api";
+import { useLang } from "./i18n";
 import { rupee, unitLabel } from "./speech";
 import type { CatalogueItem } from "./types";
 
@@ -26,6 +27,7 @@ const EMPTY: Omit<CatalogueItem, "id" | "slug"> = {
 };
 
 export function Catalogue({ onError }: { onError: (message: string) => void }) {
+  const { t } = useLang();
   const [items, setItems] = useState<CatalogueItem[]>([]);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
@@ -36,7 +38,7 @@ export function Catalogue({ onError }: { onError: (message: string) => void }) {
     try {
       setItems(await api.catalogue());
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Catalogue nahi khula");
+      onError(error instanceof Error ? error.message : t.catalogueFailed);
     }
   }
 
@@ -60,7 +62,7 @@ export function Catalogue({ onError }: { onError: (message: string) => void }) {
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Atta, doodh, sabun…"
+          placeholder={t.searchPlaceholder}
           aria-label="Catalogue search"
           className="h-12 w-full rounded-full bg-white px-4 text-[16px] shadow-paper outline-none"
         />
@@ -74,7 +76,7 @@ export function Catalogue({ onError }: { onError: (message: string) => void }) {
                 filter === id ? "bg-ink text-cream" : "bg-white text-ink"
               }`}
             >
-              {label}
+              {t.filters[id] ?? label}
             </button>
           ))}
         </div>
@@ -85,7 +87,7 @@ export function Catalogue({ onError }: { onError: (message: string) => void }) {
           onClick={() => setCreating(true)}
           className="mb-3 h-12 w-full rounded-full bg-marigold font-semibold text-ink"
         >
-          Nayi cheez
+          {t.newItem}
         </button>
         <ul className="space-y-2" data-testid="catalogue-list">
           {shown.map((item) => (
@@ -143,6 +145,7 @@ function Editor({
   onSaved: () => void;
   onError: (message: string) => void;
 }) {
+  const { t } = useLang();
   const [name, setName] = useState(initial.name);
   const [nameHi, setNameHi] = useState(initial.name_hi);
   const [aliases, setAliases] = useState(initial.aliases.join(", "));
@@ -172,7 +175,7 @@ function Editor({
       );
       onSaved();
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Save nahi hua");
+      onError(error instanceof Error ? error.message : t.saveFailed);
     } finally {
       setBusy(false);
     }
@@ -185,7 +188,7 @@ function Editor({
       await api.archiveItem(initial.id);
       onSaved();
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Hata nahi");
+      onError(error instanceof Error ? error.message : t.removeFailed);
     } finally {
       setBusy(false);
     }
@@ -195,16 +198,16 @@ function Editor({
     <div className="fixed inset-0 z-30 flex items-end justify-center bg-ink/40">
       <div className="max-h-[92dvh] w-full max-w-[440px] overflow-y-auto rounded-t-[28px] bg-cream p-4 pb-[max(16px,env(safe-area-inset-bottom))]">
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-[20px] font-semibold">{isNew ? "Nayi cheez" : "Edit"}</h2>
+          <h2 className="text-[20px] font-semibold">{isNew ? t.newItem : t.edit}</h2>
           <button type="button" onClick={onClose} className="h-11 rounded-full px-3 text-ink-soft">
-            Band
+            {t.close}
           </button>
         </div>
-        <Field label="Naam" value={name} onChange={setName} />
-        <Field label="Hindi naam" value={nameHi} onChange={setNameHi} />
-        <Field label="Aliases, comma se" value={aliases} onChange={setAliases} />
-        <Field label="Daam (GST included)" value={price} onChange={setPrice} numeric />
-        <p className="mt-3 text-[13px] text-ink-soft">Unit</p>
+        <Field label={t.name} value={name} onChange={setName} />
+        <Field label={t.hindiName} value={nameHi} onChange={setNameHi} />
+        <Field label={t.aliases} value={aliases} onChange={setAliases} />
+        <Field label={t.priceLabel} value={price} onChange={setPrice} numeric />
+        <p className="mt-3 text-[13px] text-ink-soft">{t.unit}</p>
         <div className="mt-1 flex flex-wrap gap-2">
           {[
             ["kg", "kg"],
@@ -225,11 +228,11 @@ function Editor({
             </Toggle>
           ))}
         </div>
-        <p className="mt-3 text-[13px] text-ink-soft">Category</p>
+        <p className="mt-3 text-[13px] text-ink-soft">{t.category}</p>
         <div className="mt-1 flex flex-wrap gap-2">
           {FILTERS.filter(([id]) => id !== "all").map(([id, label]) => (
             <Toggle key={id} active={category === id} onClick={() => setCategory(id)}>
-              {label}
+              {t.filters[id] ?? label}
             </Toggle>
           ))}
         </div>
@@ -239,11 +242,11 @@ function Editor({
           onClick={() => void save()}
           className="mt-4 h-12 w-full rounded-full bg-marigold font-semibold text-ink disabled:opacity-50"
         >
-          Save
+          {t.save}
         </button>
         {!isNew ? (
           <button type="button" disabled={busy} onClick={() => void archive()} className="mt-2 h-12 w-full rounded-full text-[#A33B32]">
-            Catalogue se hatao
+            {t.archive}
           </button>
         ) : null}
       </div>

@@ -101,6 +101,8 @@ export type AppConfig = {
   llm_provider: string;
   upi_vpa: string;
   upi_payee: string;
+  language?: "en" | "hinglish" | "hi";
+  languages?: string[];
 };
 
 export type Screen = "billing" | "catalogue" | "history";

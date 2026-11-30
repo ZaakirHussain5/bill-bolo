@@ -16,11 +16,11 @@ async function say(text) {
   await box.press("Enter");
 }
 
-await say("do kilo atta, ek Parle-G, teen Amul doodh");
+await say("two kilo atta, one Parle-G, three Amul milk");
 const lines = page.getByTestId("bill-lines");
-await lines.getByText("suna · do kilo atta").waitFor();
-await lines.getByText("suna · ek Parle-G").waitFor();
-await lines.getByText("suna · teen Amul doodh").waitFor();
+await lines.getByText("heard · two kilo atta").waitFor();
+await lines.getByText("heard · one Parle-G").waitFor();
+await lines.getByText("heard · three Amul milk").waitFor();
 await page.getByTestId("payable").getByText("178").waitFor();
 await page.screenshot({ path: `${out}/billing.png` });
 
@@ -33,12 +33,19 @@ await page.getByTestId("history-list").getByText("Bill #1").waitFor();
 await page.screenshot({ path: `${out}/history.png` });
 
 await page.getByTestId("tab-billing").click();
-await say("aur ek soap");
+await say("and one soap");
 await page.getByTestId("disambiguation").waitFor();
-await page.getByText("Kaunsa wala?").waitFor();
+await page.getByText("Which one?").waitFor();
 await page.getByRole("button", { name: /Lifebuoy/ }).waitFor();
 await page.getByRole("button", { name: /Santoor/ }).waitFor();
 await page.screenshot({ path: `${out}/disambiguation.png` });
+
+// Hindi mode: the switcher changes UI copy, voice locale and replies.
+await page.getByTestId("lang-hi").click();
+await page.getByText("कौन सा वाला?").waitFor();
+await page.waitForTimeout(400);
+await page.screenshot({ path: `${out}/hindi.png` });
+await page.getByTestId("lang-en").click();
 
 await browser.close();
 console.log("wrote screenshots to", out);

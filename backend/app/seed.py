@@ -19,7 +19,7 @@ CATALOGUE: list[tuple] = [
         "kg",
         "42.00",
         "5",
-        ["atta", "aata", "aataa", "gehun ka atta", "wheat flour", "aashirvaad", "aashirvaad atta", "आटा"],
+        ["atta", "aata", "aataa", "gehun ka atta", "wheat flour", "flour", "wheat atta", "aashirvaad", "aashirvaad atta", "आटा"],
     ),
     (
         "sona-masoori",
@@ -99,7 +99,7 @@ CATALOGUE: list[tuple] = [
         "l",
         "152.00",
         "5",
-        ["tel", "oil", "sunflower oil", "fortune", "fortune oil", "sunflower", "तेल"],
+        ["tel", "oil", "cooking oil", "sunflower oil", "fortune", "fortune oil", "sunflower", "तेल"],
     ),
     (
         "mustard-oil",
@@ -189,7 +189,7 @@ CATALOGUE: list[tuple] = [
         "piece",
         "60.00",
         "12",
-        ["butter", "makhan", "amul butter", "मक्खन"],
+        ["butter", "makhan", "makkhan", "amul butter", "मक्खन"],
     ),
     (
         "amul-paneer",
@@ -279,7 +279,7 @@ CATALOGUE: list[tuple] = [
         "packet",
         "145.00",
         "5",
-        ["chai patti", "chai", "tea", "tata tea", "tata tea gold", "चाय"],
+        ["chai patti", "chai", "tea", "tea leaves", "tata tea", "tata tea gold", "चाय"],
     ),
     (
         "bru",
@@ -389,7 +389,7 @@ CATALOGUE: list[tuple] = [
         "packet",
         "52.00",
         "5",
-        ["lal mirch", "red chilli", "everest mirch", "mirchi", "लाल मिर्च"],
+        ["lal mirch", "red chilli", "chilli powder", "everest mirch", "mirchi", "लाल मिर्च"],
     ),
     (
         "haldi",
@@ -449,7 +449,7 @@ CATALOGUE: list[tuple] = [
         "piece",
         "20.00",
         "18",
-        ["bisleri", "mineral water", "बिस्लेरी"],
+        ["bisleri", "mineral water", "water", "water bottle", "बिस्लेरी"],
     ),
     (
         "coca-cola",
@@ -467,6 +467,7 @@ CATALOGUE: list[tuple] = [
 def seed_if_empty(db: Session) -> None:
     existing = db.scalar(select(Item.id).limit(1))
     if existing is not None:
+        _merge_seed_aliases(db)
         return
     for slug, name, name_hi, category, unit, price, gst, aliases in CATALOGUE:
         db.add(
@@ -483,3 +484,23 @@ def seed_if_empty(db: Session) -> None:
             )
         )
     db.commit()
+
+
+def _merge_seed_aliases(db: Session) -> None:
+    """Older databases get newly added seed aliases (for example English names)."""
+    changed = False
+    by_slug = {item.slug: item for item in db.scalars(select(Item)).all()}
+    for slug, _name, _hi, _cat, _unit, _price, _gst, aliases in CATALOGUE:
+        item = by_slug.get(slug)
+        if item is None:
+            continue
+        try:
+            current = json.loads(item.aliases or "[]")
+        except json.JSONDecodeError:
+            current = []
+        missing = [alias for alias in aliases if alias not in current]
+        if missing:
+            item.aliases = json.dumps(current + missing, ensure_ascii=False)
+            changed = True
+    if changed:
+        db.commit()

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { useLang } from "./i18n";
 import { rupee } from "./speech";
 import type { Bill, BillSummary } from "./types";
 
@@ -12,13 +13,15 @@ export function History({
   onShare: (bill: Bill) => void;
   onError: (message: string) => void;
 }) {
+  const { t } = useLang();
   const [rows, setRows] = useState<BillSummary[]>([]);
 
   useEffect(() => {
     void api
       .history()
       .then(setRows)
-      .catch((error: unknown) => onError(error instanceof Error ? error.message : "History nahi khuli"));
+      .catch((error: unknown) => onError(error instanceof Error ? error.message : t.historyFailed));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onError]);
 
   const groups = new Map<string, BillSummary[]>();
@@ -31,9 +34,9 @@ export function History({
   if (rows.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
-        <p className="text-[13px] font-semibold uppercase tracking-[0.16em] text-marigold">History</p>
-        <p className="mt-2 text-[20px] font-medium">Abhi koi bill nahi</p>
-        <p className="mt-2 text-[14px] text-ink-soft">Pehla bill bol ke banao. Yahan se dobara khol sakte ho.</p>
+        <p className="text-[13px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.tabHistory}</p>
+        <p className="mt-2 text-[20px] font-medium">{t.noBills}</p>
+        <p className="mt-2 text-[14px] text-ink-soft">{t.noBillsHint}</p>
       </div>
     );
   }
@@ -50,7 +53,7 @@ export function History({
                   <div className="min-w-0">
                     <p className="font-semibold">
                       Bill #{bill.id}
-                      {bill.is_active ? <span className="ml-2 text-[12px] font-medium text-[#C47E12]">Abhi</span> : null}
+                      {bill.is_active ? <span className="ml-2 text-[12px] font-medium text-[#C47E12]">{t.current}</span> : null}
                     </p>
                     <p className="truncate text-[13px] text-ink-soft">
                       {bill.time_label} · {bill.names.slice(0, 3).join(", ")}
@@ -67,10 +70,10 @@ export function History({
                       void api
                         .reopen(bill.id)
                         .then(onOpen)
-                        .catch((error: unknown) => onError(error instanceof Error ? error.message : "Khol nahi paye"));
+                        .catch((error: unknown) => onError(error instanceof Error ? error.message : t.openFailed));
                     }}
                   >
-                    Kholo
+                    {t.open}
                   </button>
                   <button
                     type="button"
@@ -79,10 +82,10 @@ export function History({
                       void api
                         .billById(bill.id)
                         .then(onShare)
-                        .catch((error: unknown) => onError(error instanceof Error ? error.message : "Share nahi hua"));
+                        .catch((error: unknown) => onError(error instanceof Error ? error.message : t.shareFailed));
                     }}
                   >
-                    Share
+                    {t.share}
                   </button>
                 </div>
               </li>

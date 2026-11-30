@@ -3,7 +3,8 @@
 Bill Bolo is voice billing for India's small merchants and retailers. A shopkeeper speaks a sale in Hindi, English or Hinglish and gets a correct, GST-itemised bill in seconds, fixes it by voice, and shares it on WhatsApp or as a UPI QR. Kirana shops are the first market. Pharmacies, hardware, stationery, small wholesalers, and dhabas and cafés come next.
 
 ![Billing](docs/screenshots/billing.png)
-![Kaunsa wala — soap disambiguation](docs/screenshots/disambiguation.png)
+![Which one? — soap disambiguation](docs/screenshots/disambiguation.png)
+![Hindi mode](docs/screenshots/hindi.png)
 ![Catalogue](docs/screenshots/catalogue.png)
 ![History](docs/screenshots/history.png)
 
@@ -15,17 +16,32 @@ Bill Bolo is voice billing for India's small merchants and retailers. A shopkeep
 docker compose up
 ```
 
-Open http://localhost:8080. No API keys. The mic uses the browser (hi-IN). The text box (“bol ke ya likh ke”) takes typing or dictation.
+Open http://localhost:8080. No API keys. The app opens in **English**; the switcher under the header changes it to **Hinglish** or **हिन्दी**. The text box (“Speak or type”) takes typing or dictation.
 
-Try, in order:
+Try, in order (English mode):
 
-1. `do kilo atta, ek Parle-G, teen Amul doodh` — three lines, with what was heard under each.
-2. `nahi, do doodh` — milk quantity becomes 2.
-3. `aur ek soap` — “Kaunsa wala?” chips (Lifebuoy, Santoor, Lux).
-4. `kitna hua?` — the total is spoken in hi-IN, “Kul … rupaye”.
-5. `bill bhejo` — WhatsApp click-to-chat, UPI QR, and print.
+1. `two kilo atta, one Parle-G, three Amul milk` — three lines, ₹178, with what was heard under each.
+2. `no, two milk` — milk quantity becomes 2 (₹150).
+3. `and one soap` — “Which one?” chips (Lifebuoy, Santoor, Lux).
+4. `what's the total` — the total is spoken in en-IN, “Total … rupees”.
+5. `send the bill` — WhatsApp click-to-chat, UPI QR, and print.
 
-`atta hatao` removes a line. `naya bill` starts a fresh one. An unknown item asks for a price and GST and is saved into the catalogue.
+`remove atta` removes a line. `new bill` starts a fresh one. An unknown item asks for a price and GST and is saved into the catalogue.
+
+The same flow works in Hinglish (`do kilo atta, ek Parle-G, teen Amul doodh` → `nahi, do doodh` → `aur ek soap` → `kitna hua?` → `bill bhejo`) and in Hindi (`दो किलो आटा, एक पारले-जी, तीन अमूल दूध` → `नहीं, दो दूध` → `और एक साबुन` → `कितना हुआ` → `बिल भेजो`).
+
+## Languages
+
+| Setting | Mic (browser speech recognition) | Spoken replies | UI copy |
+| --- | --- | --- | --- |
+| English (default) | `en-IN` | en-IN voice, e.g. “Total 178 rupees” | English (“Which one?”, “Not in catalogue”) |
+| Hinglish | `hi-IN` | hi-IN voice, e.g. “Kul 178 rupaye” | Roman Hindi (“Kaunsa wala?”, “Catalogue mein nahi”) |
+| Hindi | `hi-IN` | hi-IN voice, e.g. “कुल 178 रुपये” | Devanagari (“कौन सा वाला?”, “कैटलॉग में नहीं”) |
+
+- The server default comes from `APP_LANGUAGE` (`en`, `hinglish` or `hi`; default `en`) and is exposed in `GET /api/config`.
+- The header switcher overrides it per device and is saved in `localStorage`. Each request carries `X-Bill-Lang` (or `?lang=`), which sets the reply language for spoken feedback, the spoken total and the WhatsApp bill text.
+- Parsing does not depend on the setting. The rule parser accepts English, Hinglish and Devanagari Hindi (number words, Devanagari digits, units, item names, corrections, removals and commands) in any mode.
+- With `STT_PROVIDER=sarvam`, English mode sends `language_code=en-IN`, the others `hi-IN`. With `openai`, the language hint order follows the setting.
 
 ## Environment
 
@@ -33,10 +49,11 @@ Docker Compose reads a `.env` file in this directory (see `.env.example`) and in
 
 | Variable | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `STT_PROVIDER` | optional | `browser` (or `sarvam` / `openai` if that key is set and this is empty) | `browser` uses the Web Speech API in the page, language `hi-IN`, no key. `sarvam` sends the recording to Sarvam Saaras v4 (`mode=transcribe`). `openai` sends it to OpenAI `gpt-transcribe`. An explicit provider with no key falls back to the browser. |
+| `APP_LANGUAGE` | optional | `en` | Default UI and reply language: `en` (English), `hinglish` or `hi` (Hindi, Devanagari). Users can switch in the header; their choice is kept on the device. |
+| `STT_PROVIDER` | optional | `browser` (or `sarvam` / `openai` if that key is set and this is empty) | `browser` uses the Web Speech API in the page (`en-IN` in English mode, `hi-IN` in Hinglish and Hindi), no key. `sarvam` sends the recording to Sarvam Saaras v4 (`mode=transcribe`). `openai` sends it to OpenAI `gpt-transcribe`. An explicit provider with no key falls back to the browser. |
 | `SARVAM_API_KEY` | optional | empty | Sarvam subscription key. Sent as `api-subscription-key`. Catalogue names are passed as Saaras v4 keyterms. |
 | `OPENAI_API_KEY` | optional | empty | Used for speech when `STT_PROVIDER=openai`, and for intent parsing when `LLM_PROVIDER=openai`. |
-| `LLM_PROVIDER` | optional | empty → rules | `openai` or `groq`. Anything else, or a missing key, uses the deterministic Hinglish parser. The model is never asked to compute money. |
+| `LLM_PROVIDER` | optional | empty → rules | `openai` or `groq`. Anything else, or a missing key, uses the deterministic rule parser (English, Hinglish and Hindi). The model is never asked to compute money. |
 | `GROQ_API_KEY` | optional | empty | Groq key for OpenAI-compatible chat completions when `LLM_PROVIDER=groq`. |
 | `LLM_MODEL` | optional | `gpt-4.1-mini` (OpenAI) or `llama-3.3-70b-versatile` (Groq) | Overrides the chat model. |
 | `STT_MODEL` | optional | `saaras:v4` or `gpt-transcribe` | Overrides the transcription model. `whisper-1` and `gpt-4o-transcribe` are not the default; they shut down 26 Feb 2027. |
@@ -68,7 +85,7 @@ flowchart LR
   ui -->|text| api
   api --> parse
   parse -->|LLM_PROVIDER set| llm[OpenAI or Groq JSON]
-  parse -->|no key| rules[Hinglish rules]
+  parse -->|no key| rules[EN / Hinglish / Hindi rules]
   llm --> match
   rules --> match
   match --> gst
@@ -124,25 +141,35 @@ The bill gross is the sum of line grosses. **Payable** is that gross rounded hal
 <!-- EVAL_START -->
 | Metric | Result |
 | --- | --- |
-| Utterances (N) | 78 |
-| Expected item rows | 87 |
-| Item accuracy | 100.0% (87/87) |
-| Quantity accuracy | 100.0% (87/87) |
-| Totals correct | 100.0% (78/78) |
-| Exact utterances | 100.0% (78/78) |
+| Utterances (N) | 140 |
+| Expected item rows | 162 |
+| Item accuracy | 99.4% (161/162) |
+| Quantity accuracy | 99.4% (161/162) |
+| Totals correct | 99.3% (139/140) |
+| Exact utterances | 99.3% (139/140) |
+
+By language (English and Hindi cases are typed text, Hindi in Devanagari as hi-IN speech recognition returns it):
+
+| Language | N | Item accuracy | Quantity accuracy | Totals correct |
+| --- | --- | --- | --- | --- |
+| Hinglish | 78 | 100.0% (87/87) | 100.0% (87/87) | 100.0% (78/78) |
+| English | 35 | 97.7% (42/43) | 97.7% (42/43) | 97.1% (34/35) |
+| Hindi (Devanagari) | 27 | 100.0% (32/32) | 100.0% (32/32) | 100.0% (27/27) |
 
 Item accuracy is the share of labelled items that matched the right catalogue row. Quantity accuracy also requires the quantity. Totals correct is the share of utterances whose payable rupee (after round-off) equals the payable of the labelled items at catalogue prices. The run uses the rule-based parser, not an LLM.
 
-No failures on this set.
+Failures:
+
+- `en21` “I want one Colgate toothpaste” expected [['colgate', '1']] got []
 <!-- EVAL_END -->
 
-Item accuracy, quantity accuracy and totals-correct are defined in that block. Time-to-bill against typing is not measured.
+Item accuracy, quantity accuracy and totals-correct are defined in that block. Caveat: the labelled utterances were written by the same team that wrote the parser, and the English and Hindi cases are typed text rather than real speech-recognition output, so treat these as regression numbers, not field accuracy. The one known English failure is kept in the set on purpose. Time-to-bill against typing is not measured.
 
 `make test` runs the pytest suite, including the demo script above.
 
 ## Built with Wispr Flow
 
-Wispr Flow was the dictation tool used while building Bill Bolo: prompts, UI copy and this README. Its public API is exclusive-access, so it is not integrated. Dictation from Wispr Flow into the billing box is just text, and the app parses it like anything typed. Speech inside the product is the browser’s hi-IN recogniser, or Sarvam Saaras v4 / OpenAI gpt-transcribe when a key is set.
+Wispr Flow was the dictation tool used while building Bill Bolo: prompts, UI copy and this README. Its public API is exclusive-access, so it is not integrated. Dictation from Wispr Flow into the billing box is just text, and the app parses it like anything typed. Speech inside the product is the browser’s recogniser (en-IN or hi-IN, by language setting), or Sarvam Saaras v4 / OpenAI gpt-transcribe when a key is set.
 
 ## Roadmap
 
