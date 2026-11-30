@@ -1,0 +1,8 @@
+run/
+docs/
+eval/
+.env
+frontend/node_modules
+frontend/dist
+backend/tests
+**/__pycache__

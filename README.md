@@ -7,6 +7,8 @@ Bill Bolo is voice billing for India's small merchants and retailers. A shopkeep
 ![Catalogue](docs/screenshots/catalogue.png)
 ![History](docs/screenshots/history.png)
 
+**Live demo:** https://bill-bolo.vercel.app (Vercel; open in Chrome for the mic. Demo data resets on cold start.)
+
 ## Quickstart
 
 ```bash
@@ -77,6 +79,10 @@ flowchart LR
 ```
 
 `docker compose up` starts two services. `web` builds the Vite app and publishes the static files on a volume. `api` is the only published port (8080): it serves that build and the API, and keeps SQLite on a volume. The browser never needs a second origin.
+
+## Deploying to Vercel
+
+The repo also deploys to Vercel as-is (this does not change `docker compose up`). `vercel.json` builds the Vite app from `frontend/` as static files and routes `/api/*` to `api/index.py`, which loads the same FastAPI app on Vercel's Python runtime. Root `requirements.txt` mirrors `backend/requirements.txt` for the function. No env vars are needed (browser speech-to-text, rule parser). On Vercel, SQLite lives in `/tmp` and is re-seeded on each cold start, so saved bills and catalogue edits are temporary; the first request after idle can take a few seconds.
 
 ## Matching and disambiguation
 
