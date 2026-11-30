@@ -55,7 +55,8 @@ The same flow works in Hinglish (`do kilo atta, ek Parle-G, teen Amul doodh` →
 - The server default comes from `APP_LANGUAGE` (`en`, `hinglish` or `hi`; default `en`) and is exposed in `GET /api/config`.
 - The header switcher overrides it per device and is saved in `localStorage`. Each request carries `X-Bill-Lang` (or `?lang=`), which sets the reply language for spoken feedback, the spoken total and the WhatsApp bill text.
 - Parsing does not depend on the setting. The rule parser accepts English, Hinglish and Devanagari Hindi (number words, Devanagari digits, units, item names, corrections, removals and commands) in any mode.
-- With `STT_PROVIDER=sarvam`, English mode sends `language_code=en-IN`, the others `hi-IN`. With `openai`, the language hint order follows the setting.
+- With server speech-to-text, the language setting picks the hints. OpenAI `gpt-transcribe`: English sends `languages[]=en,hi` and an Indian-English shop prompt; Hinglish sends `hi,en` and a Hinglish prompt; Hindi sends `hi` and a Hindi prompt. Every request also sends the active catalogue names (up to 50) as `keywords[]` so brands like Parle-G, Aashirvaad and Lifebuoy are spelled right. Sarvam Saaras v4: `en-IN`/`transcribe`, `hi-IN`/`translit`, `hi-IN`/`transcribe`, with the catalogue names as `keyterms`.
+- After transcription the parser fixes common spelling variants (`aata`→atta, `dudh`→doodh, `parley g`/`पारलेजी`→Parle-G, `मैगी`/`maigi`→Maggi, `aashirwad`→Aashirvaad) and splits run-on orders without commas (“two kilo atta one parle g three amul milk”).
 
 ## Environment
 
@@ -64,13 +65,14 @@ Docker Compose reads a `.env` file in this directory (see `.env.example`) and in
 | Variable | Required | Default | What it does |
 | --- | --- | --- | --- |
 | `APP_LANGUAGE` | optional | `en` | Default UI and reply language: `en` (English), `hinglish` or `hi` (Hindi, Devanagari). Users can switch in the header; their choice is kept on the device. |
-| `STT_PROVIDER` | optional | `browser` (or `sarvam` / `openai` if that key is set and this is empty) | `browser` uses the Web Speech API in the page (`en-IN` in English mode, `hi-IN` in Hinglish and Hindi), no key. `sarvam` sends the recording to Sarvam Saaras v4 (`mode=transcribe`). `openai` sends it to OpenAI `gpt-transcribe`. An explicit provider with no key falls back to the browser. |
+| `STT_PROVIDER` | optional | empty → `openai` if `OPENAI_API_KEY` is set, else `sarvam` if `SARVAM_API_KEY` is set, else `browser` | **Recommended: `openai`.** The page records each utterance (Opus, ≤20 s, ends after a 1.3 s pause) and the server transcribes it with OpenAI `gpt-transcribe`. `sarvam` uses Sarvam Saaras v4 instead. `browser` uses Chrome’s Web Speech API on the device (no key, noticeably weaker on Hinglish and brand names). An explicit provider with no key falls back to the browser. |
 | `SARVAM_API_KEY` | optional | empty | Sarvam subscription key. Sent as `api-subscription-key`. Catalogue names are passed as Saaras v4 keyterms. |
-| `OPENAI_API_KEY` | optional | empty | Used for speech when `STT_PROVIDER=openai`, and for intent parsing when `LLM_PROVIDER=openai`. |
+| `OPENAI_API_KEY` | optional (recommended) | empty | Server speech-to-text (`gpt-transcribe`, the live demo uses this), and intent parsing when `LLM_PROVIDER=openai`. Kept server-side only; never sent to the browser. |
 | `LLM_PROVIDER` | optional | empty → rules | `openai` or `groq`. Anything else, or a missing key, uses the deterministic rule parser (English, Hinglish and Hindi). The model is never asked to compute money. |
 | `GROQ_API_KEY` | optional | empty | Groq key for OpenAI-compatible chat completions when `LLM_PROVIDER=groq`. |
 | `LLM_MODEL` | optional | `gpt-4.1-mini` (OpenAI) or `llama-3.3-70b-versatile` (Groq) | Overrides the chat model. |
-| `STT_MODEL` | optional | `saaras:v4` or `gpt-transcribe` | Overrides the transcription model. `whisper-1` and `gpt-4o-transcribe` are not the default; they shut down 26 Feb 2027. |
+| `STT_MODEL` | optional | `gpt-transcribe` or `saaras:v4` | Overrides the transcription model. `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1` still work (single `language` + prompt with item names) but OpenAI deprecated them (shutdown 26 Feb 2027) and they scored lower in our audio check. |
+| `SARVAM_MODE` / `SARVAM_LANGUAGE` | optional | per language (see above) | Override Saaras v4 `mode` (`transcribe`, `translit`, `codemix`, …) and `language_code` (`en-IN`, `hi-IN`, `unknown`). |
 | `UPI_VPA` | optional | `billbolo@upi` | Payee VPA in `upi://pay`. Amount is the rounded payable. Replace with the shop’s VPA. |
 | `UPI_PAYEE_NAME` | optional | `Bill Bolo` | Payee name (`pn`) on the UPI URI. |
 | `DATABASE_PATH` | optional | `/data/billbolo.db` in Docker, `data/billbolo.db` locally | SQLite file. The Docker volume keeps it across restarts. |
@@ -182,6 +184,24 @@ Failures:
 Item accuracy, quantity accuracy and totals-correct are defined in that block. Caveat: the labelled utterances were written by the same team that wrote the parser, and the English and Hindi cases are typed text rather than real speech-recognition output, so treat these as regression numbers, not field accuracy. The one known English failure is kept in the set on purpose. The 22 follow-up cases (`eval/clarify.json`) were also written by us; the first run missed 2 (“tell me a joke”, “five hundred grams”), which were then fixed, so their 100% is not an independent measure either. Time-to-bill against typing is not measured.
 
 `make test` runs the pytest suite, including the demo script above.
+
+### Speech-to-text audio check
+
+`eval/stt_harness.py` sends real audio clips through `/api/stt` and the parser, then checks the bill. Clips are made by `eval/make_audio.py` with Microsoft neural voices (en-IN Neerja/Prabhat, hi-IN Swara/Madhur), 17 phrases × clean and noisy (pink noise + hum, about 10 dB SNR), Opus 32 kbps like the browser recorder. Run on 30 Nov 2026:
+
+| STT | English (7 × 2) | Hinglish (5 × 2) | Hindi (5 × 2) | Overall | Median STT time |
+| --- | --- | --- | --- | --- | --- |
+| OpenAI `gpt-transcribe` (default) | 14/14 | 10/10 | 10/10 | **34/34** | ~0.5 s |
+| OpenAI `gpt-4o-transcribe` (deprecated) | 14/14 | 10/10 | 7/10 | 31/34 | ~0.8 s |
+| Local faster-whisper `small`, CPU (baseline only) | 11/14 | 0/10 | 3/10 | 14/34 | ~1.0 s |
+
+A pass means the transcript produced the exact expected lines and payable (e.g. ₹178.00 for “two kilo atta, one Parle-G, three Amul milk”), or the expected action (“Which one?”, total, share). The gpt-4o misses were brand spellings (`पारलेजी`, `मैगी`), which the parser now also normalises. Caveats: synthetic voices are far cleaner than a real counter, the Hinglish clips are a Hindi voice reading mixed text, and the set is small, so this shows the pipeline works, not field accuracy. An end-to-end Chromium run with a fake microphone (recorder + pause detection → `/api/stt` → bill) produced the same ₹178.00 bill in English and ₹436.00 for two Hinglish utterances in a row.
+
+```bash
+python eval/make_audio.py                                  # needs edge-tts + ffmpeg
+OPENAI_API_KEY=... STT_PROVIDER=openai python eval/stt_harness.py
+python eval/stt_harness.py --base-url https://bill-bolo.vercel.app
+```
 
 ## Built with Wispr Flow
 

@@ -233,6 +233,21 @@ def romanize(text: str) -> str:
     return transliterate(text)
 
 
+# Spelling variants speech-to-text produces for common Hinglish words.
+ROMAN_VARIANTS = {
+    "dudh": "doodh", "dhoodh": "doodh", "doodth": "doodh", "dood": "doodh",
+    "aata": "atta", "aataa": "atta", "ata": "atta", "attaa": "atta",
+    "cheeni": "chini", "chinni": "chini",
+    "chaawal": "chawal", "chaval": "chawal",
+    "saboon": "sabun", "sabon": "sabun",
+    "parley": "parle", "parlay": "parle", "parleji": "parle g", "parleg": "parle g",
+    "aashirwad": "aashirvaad", "ashirwad": "aashirvaad", "ashirvad": "aashirvaad", "aashirvad": "aashirvaad",
+    "paraleji": "parle g", "paarleji": "parle g", "parlegi": "parle g",
+    "maigi": "maggi", "magi": "maggi", "maggie": "maggi",
+    "kilos": "kilo", "killo": "kilo",
+}
+
+
 def for_parse(text: str) -> str:
     """Lowercase Latin string for the rule parser. Keeps decimal points."""
     text = romanize(text).lower()
@@ -241,7 +256,7 @@ def for_parse(text: str) -> str:
     text = re.sub(r"[^a-z0-9\s∯]", " ", text)
     text = text.replace("∯", ".")
     text = re.sub(r"\s+", " ", text).strip()
-    return text
+    return " ".join(ROMAN_VARIANTS.get(word, word) for word in text.split(" ")) if text else text
 
 
 def normalize(text: str) -> str:

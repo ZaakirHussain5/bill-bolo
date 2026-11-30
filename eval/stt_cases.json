@@ -1,0 +1,19 @@
+[
+ {"id":"en1","lang":"en","voice":"en-IN-NeerjaNeural","say":"Two kilo atta, one Parle-G, three Amul milk.","expect_items":[["Aashirvaad Atta","2"],["Parle-G","1"],["Amul Taaza Milk","3"]],"expect_payable":"178.00"},
+ {"id":"en2","lang":"en","voice":"en-IN-PrabhatNeural","say":"Two kilos of Aashirvaad atta, one packet Parle G and three Amul milk.","expect_items":[["Aashirvaad Atta","2"],["Parle-G","1"],["Amul Taaza Milk","3"]],"expect_payable":"178.00"},
+ {"id":"en3","lang":"en","voice":"en-IN-NeerjaNeural","say":"Five kilo sugar and two Maggi.","expect_items":[["Sugar","5"],["Maggi","2"]],"expect_payable":null},
+ {"id":"en4","lang":"en","voice":"en-IN-PrabhatNeural","say":"And one soap.","expect_effect":"ambiguous"},
+ {"id":"en5","lang":"en","voice":"en-IN-NeerjaNeural","say":"What's the total?","expect_effect":"query"},
+ {"id":"en6","lang":"en","voice":"en-IN-PrabhatNeural","say":"Send the bill.","expect_effect":"share"},
+ {"id":"en7","lang":"en","voice":"en-IN-NeerjaNeural","say":"One Lifebuoy soap and half kilo Tata salt.","expect_items":[["Lifebuoy Soap","1"],["Tata Salt","0.5"]],"expect_payable":null},
+ {"id":"hg1","lang":"hinglish","voice":"hi-IN-SwaraNeural","say":"दो किलो आटा, एक Parle-G, तीन Amul दूध","canonical":"do kilo atta, ek Parle-G, teen Amul doodh","expect_items":[["Aashirvaad Atta","2"],["Parle-G","1"],["Amul Taaza Milk","3"]],"expect_payable":"178.00"},
+ {"id":"hg2","lang":"hinglish","voice":"hi-IN-MadhurNeural","say":"पांच किलो चीनी और दो Maggi","canonical":"paanch kilo chini aur do Maggi","expect_items":[["Sugar","5"],["Maggi","2"]],"expect_payable":null},
+ {"id":"hg3","lang":"hinglish","voice":"hi-IN-SwaraNeural","say":"और एक soap","canonical":"aur ek soap","expect_effect":"ambiguous"},
+ {"id":"hg4","lang":"hinglish","voice":"hi-IN-MadhurNeural","say":"कितना हुआ?","canonical":"kitna hua?","expect_effect":"query"},
+ {"id":"hg5","lang":"hinglish","voice":"hi-IN-SwaraNeural","say":"bill भेजो","canonical":"bill bhejo","expect_effect":"share"},
+ {"id":"hi1","lang":"hi","voice":"hi-IN-MadhurNeural","say":"दो किलो आटा, एक पारले-जी, तीन अमूल दूध","expect_items":[["Aashirvaad Atta","2"],["Parle-G","1"],["Amul Taaza Milk","3"]],"expect_payable":"178.00"},
+ {"id":"hi2","lang":"hi","voice":"hi-IN-SwaraNeural","say":"पांच किलो चीनी और दो मैगी","expect_items":[["Sugar","5"],["Maggi","2"]],"expect_payable":null},
+ {"id":"hi3","lang":"hi","voice":"hi-IN-MadhurNeural","say":"और एक साबुन","expect_effect":"ambiguous"},
+ {"id":"hi4","lang":"hi","voice":"hi-IN-SwaraNeural","say":"कितना हुआ?","expect_effect":"query"},
+ {"id":"hi5","lang":"hi","voice":"hi-IN-MadhurNeural","say":"बिल भेजो","expect_effect":"share"}
+]

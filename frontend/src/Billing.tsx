@@ -26,6 +26,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
   const questionRef = useRef<Effect | null>(null);
   questionRef.current = question;
   const busyRef = useRef(false);
+  const [transcribing, setTranscribing] = useState(0);
   const queue = useRef<string[]>([]);
 
   const voice = useVoice({
@@ -33,12 +34,14 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     locale,
     onUtterance: (heard) => void submit(heard),
     onAudio: (blob) => {
+      setTranscribing((n) => n + 1);
       void api
         .transcribe(blob)
         .then((result) => {
-          if (result.text) void submit(result.text);
+          if (result.text?.trim()) void submit(result.text);
         })
-        .catch((error: unknown) => onError(error instanceof Error ? error.message : t.micFailed));
+        .catch((error: unknown) => onError(error instanceof Error ? error.message : t.micFailed))
+        .finally(() => setTranscribing((n) => Math.max(0, n - 1)));
     },
     onError: (reason) => onError(reason === "unsupported" ? t.noBrowserMic : reason === "denied" ? t.micDenied : t.micFailed),
   });
@@ -115,10 +118,11 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     config.llm_provider === "rules"
       ? config.stt_provider === "browser"
         ? "Rules · browser voice"
-        : `Rules · ${config.stt_provider}`
+        : `Rules · ${config.stt_provider === "openai" ? "OpenAI" : "Sarvam"} speech`
       : `${config.llm_provider} · ${config.stt_provider}`;
 
-  const status = busy
+  const working = busy || transcribing > 0;
+  const status = working
     ? t.processing
     : voice.state === "hearing"
       ? t.hearing
@@ -182,7 +186,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
               <MicButton
                 active={voice.active}
                 hearing={voice.state === "hearing"}
-                busy={busy}
+                busy={working}
                 label={voice.active ? t.tapToStop : t.speak}
                 onClick={() => (voice.active ? voice.stop() : voice.start())}
               />

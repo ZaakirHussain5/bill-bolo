@@ -2,8 +2,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 /** Silence after speech that ends one utterance. Tune here. */
 export const SILENCE_MS = 1700;
-/** Server STT: RMS level that counts as speech (0..1). */
-const VOICE_LEVEL = 0.035;
+/** Server STT voice activity detection (WebAudio RMS). Tune here. */
+export const SERVER_SILENCE_MS = 1300; // pause that ends an utterance
+const MIN_LEVEL = 0.012; // absolute floor for "speech" (0..1 RMS)
+const NOISE_FACTOR = 3; // speech must be this many times above the learned room noise
+const ONSET_MS = 120; // voiced time needed to count as speech (ignores clicks)
+const MIN_SPEECH_MS = 350; // shorter segments are dropped, never uploaded
+const MAX_UTTERANCE_MS = 20_000; // hard cap per clip (Vercel body limit, provider limits)
+const IDLE_RESET_MS = 3_000; // restart the idle recorder so clips do not carry long silence
+
+function pickMime(): string | undefined {
+  if (typeof MediaRecorder === "undefined") return undefined;
+  for (const type of ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"]) {
+    if (MediaRecorder.isTypeSupported?.(type)) return type;
+  }
+  return undefined;
+}
 
 export type VoiceState = "idle" | "listening" | "hearing" | "muted";
 
@@ -41,6 +55,7 @@ export function useVoice({ mode, locale, onUtterance, onAudio, onError }: Option
   const media = useRef<{ stream: MediaStream; ctx: AudioContext; raf: number; recorder: MediaRecorder | null } | null>(null);
   const handlers = useRef({ onUtterance, onAudio, onError });
   handlers.current = { onUtterance, onAudio, onError };
+  const serverHooks = useRef<{ pause: () => void; resume: () => void } | null>(null);
   const localeRef = useRef(locale);
   localeRef.current = locale;
 
@@ -110,54 +125,109 @@ export function useVoice({ mode, locale, onUtterance, onAudio, onError }: Option
   }, []);
 
   const startServer = useCallback(async () => {
+    if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      active.current = false;
+      setState("idle");
+      handlers.current.onError("unsupported");
+      return;
+    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
       const ctx = new AudioContext();
+      if (ctx.state === "suspended") await ctx.resume();
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
       ctx.createMediaStreamSource(stream).connect(analyser);
       const data = new Float32Array(analyser.fftSize);
+      const mimeType = pickMime();
+
+      // One recorder per utterance. A clip is uploaded only when it held real speech
+      // and the app was not talking (muted) at any point during it.
+      let seg = { startedAt: 0, speechMs: 0, discard: false };
       let speaking = false;
-      let quietSince = 0;
-      let chunks: Blob[] = [];
-      const newRecorder = () => {
-        const recorder = new MediaRecorder(stream);
-        chunks = [];
+      let voicedMs = 0;
+      let lastVoice = 0;
+      let noise = 0.01;
+      let last = performance.now();
+
+      const begin = () => {
+        if (!media.current || !active.current) return;
+        const recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 32000 });
+        const chunks: Blob[] = [];
+        const meta = { startedAt: performance.now(), speechMs: 0, discard: false };
+        seg = meta;
         recorder.ondataavailable = (event) => {
           if (event.data.size) chunks.push(event.data);
         };
         recorder.onstop = () => {
-          const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-          if (blob.size > 2000 && !muted.current) handlers.current.onAudio(blob);
-          if (active.current && media.current) {
-            media.current.recorder = newRecorder();
-            media.current.recorder.start();
-          }
+          const blob = new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
+          if (!meta.discard && meta.speechMs >= MIN_SPEECH_MS && blob.size > 1500) handlers.current.onAudio(blob);
+          if (active.current && media.current && !muted.current) begin();
+          else if (media.current) media.current.recorder = null;
         };
-        return recorder;
+        media.current.recorder = recorder;
+        recorder.start(250);
       };
+      const finish = (discard: boolean) => {
+        seg.discard = seg.discard || discard;
+        speaking = false;
+        voicedMs = 0;
+        const recorder = media.current?.recorder;
+        if (recorder && recorder.state !== "inactive") recorder.stop();
+      };
+
       const tick = () => {
-        if (!media.current) return;
+        const m = media.current;
+        if (!m) return;
+        const now = performance.now();
+        const dt = Math.min(100, now - last);
+        last = now;
         analyser.getFloatTimeDomainData(data);
         let sum = 0;
         for (const v of data) sum += v * v;
         const rms = Math.sqrt(sum / data.length);
-        const now = performance.now();
-        if (!muted.current && rms > VOICE_LEVEL) {
-          speaking = true;
-          quietSince = now;
-          setState("hearing");
-        } else if (speaking && now - quietSince > SILENCE_MS) {
-          speaking = false;
-          setState("listening");
-          media.current.recorder?.stop();
+        if (muted.current) {
+          seg.discard = true;
+        } else {
+          const threshold = Math.max(MIN_LEVEL, noise * NOISE_FACTOR);
+          const loud = rms > threshold;
+          if (!speaking) {
+            // Learn the room's noise floor only while nobody is talking.
+            if (!loud) noise = noise * 0.97 + rms * 0.03;
+            voicedMs = loud ? voicedMs + dt : Math.max(0, voicedMs - dt);
+            if (voicedMs >= ONSET_MS) {
+              speaking = true;
+              lastVoice = now;
+              setState("hearing");
+            } else if (m.recorder && now - seg.startedAt > IDLE_RESET_MS) {
+              finish(true);
+            }
+          } else {
+            if (loud) {
+              lastVoice = now;
+              seg.speechMs += dt;
+            }
+            if (now - lastVoice > SERVER_SILENCE_MS || now - seg.startedAt > MAX_UTTERANCE_MS) {
+              setState("listening");
+              finish(false);
+            }
+          }
         }
-        media.current.raf = requestAnimationFrame(tick);
+        m.raf = requestAnimationFrame(tick);
       };
-      media.current = { stream, ctx, raf: 0, recorder: newRecorder() };
-      media.current.recorder?.start();
+      media.current = { stream, ctx, raf: 0, recorder: null };
+      begin();
       setState("listening");
       media.current.raf = requestAnimationFrame(tick);
+      serverHooks.current = {
+        pause: () => finish(true),
+        resume: () => {
+          if (media.current && !media.current.recorder) begin();
+          setState("listening");
+        },
+      };
     } catch {
       active.current = false;
       setState("idle");
@@ -181,6 +251,7 @@ export function useVoice({ mode, locale, onUtterance, onAudio, onError }: Option
         m.recorder.onstop = null;
         if (m.recorder.state !== "inactive") m.recorder.stop();
       }
+      serverHooks.current = null;
       m.stream.getTracks().forEach((track) => track.stop());
       void m.ctx.close();
     }
@@ -216,13 +287,14 @@ export function useVoice({ mode, locale, onUtterance, onAudio, onError }: Option
       clearTimer();
       rec.abort();
     }
+    if (mode === "server") serverHooks.current?.pause();
     try {
       await during;
     } finally {
       muted.current = false;
       if (active.current) {
         if (mode === "browser") startBrowser();
-        else setState("listening");
+        else serverHooks.current?.resume();
       }
     }
   }, [mode, startBrowser]);

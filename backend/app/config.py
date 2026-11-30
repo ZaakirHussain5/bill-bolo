@@ -24,10 +24,10 @@ def stt_provider() -> str:
         # Explicit provider without its key: keep the zero-key path working.
         return "browser"
     if not choice:
-        if sarvam:
-            return "sarvam"
         if openai:
             return "openai"
+        if sarvam:
+            return "sarvam"
         return "browser"
     return "browser"
 

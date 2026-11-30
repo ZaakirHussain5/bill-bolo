@@ -68,7 +68,8 @@ export const api = {
   reopen: (id: number) => send<Bill>(`/api/bills/${id}/reopen`, { method: "POST" }),
   transcribe: async (blob: Blob) => {
     const form = new FormData();
-    form.append("file", blob, "audio.webm");
+    const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+    form.append("file", blob, `speech.${ext}`);
     return send<{ text: string }>("/api/stt", { method: "POST", body: form });
   },
 };

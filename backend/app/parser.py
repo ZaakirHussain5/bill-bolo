@@ -240,7 +240,12 @@ def _strip_action(original: str, action: str) -> str:
 
 def split_chunks(text: str) -> list[str]:
     # "one and a half kilo" is a quantity, not two items.
-    text = re.sub(r"\b([a-z0-9.]+)\s+and\s+(?:a\s+)?half\b", r"saade \1", text, flags=re.I)
+    text = re.sub(
+        r"\b([a-z0-9.]+)\s+and\s+(?:a\s+)?half\b",
+        lambda m: f"saade {m.group(1)}" if _number_value(m.group(1).lower()) is not None else m.group(0),
+        text,
+        flags=re.I,
+    )
     text = re.sub(r"\s*(?:,|&|\||।)\s*", " | ", text)
     text = re.sub(r"\s+aur\s+", " | ", text, flags=re.I)
     text = re.sub(r"\s+and\s+", " | ", text, flags=re.I)
@@ -248,6 +253,51 @@ def split_chunks(text: str) -> list[str]:
     text = text.replace(" और ", " | ")
     parts = [part.strip(" ,") for part in text.split("|")]
     return [part for part in parts if part]
+
+
+_QTY_STARTERS = {"aadha", "adha", "aada", "half", "dedh", "derh", "dhedh", "dhai", "dhay", "dhaai"}
+
+
+def _starts_qty(token: str) -> bool:
+    if _number_value(token) is not None or token in _QTY_STARTERS:
+        return True
+    if token in SAWA or token in SAADE or token in PAUNE:
+        return True
+    glued = re.fullmatch(r"(\d+(?:\.\d+)?)([a-z]+)", token)
+    return bool(glued and glued.group(2) in UNIT_MAP)
+
+
+def split_runon(chunk: str) -> list[str]:
+    """Speech-to-text often drops commas: "two kilo atta one parle g three amul milk".
+    Split before a new quantity when the current piece already has its own quantity
+    and an item name. Conservative: "atta 2 kilo" stays one piece."""
+    roman = re.sub(r"\s+", " ", FILLER_RE.sub(" ", for_parse(chunk))).strip()
+    tokens = roman.split()
+    if len(tokens) < 4:
+        return [chunk]
+    pieces: list[list[str]] = [[]]
+    has_qty = has_name = False
+    prev_qty = False
+    for token in tokens:
+        starter = _starts_qty(token)
+        if starter and has_qty and has_name and not prev_qty:
+            pieces.append([])
+            has_qty = has_name = False
+        pieces[-1].append(token)
+        if starter:
+            has_qty = True
+            prev_qty = True
+        elif token in UNIT_MAP and prev_qty:
+            prev_qty = True
+        elif token in {"hundred", "sau"} and prev_qty:
+            prev_qty = True
+        else:
+            if token not in EDGE_WORDS:
+                has_name = True
+            prev_qty = False
+    if len(pieces) == 1:
+        return [chunk]
+    return [" ".join(piece) for piece in pieces if piece]
 
 
 def _cleanup_name(tokens: list[str]) -> str:
@@ -361,7 +411,7 @@ def parse(text: str) -> dict:
     body = _strip_action(raw, action)
     items = []
     chatter = False
-    for chunk in split_chunks(body):
+    for chunk in (piece for part in split_chunks(body) for piece in split_runon(part)):
         parsed = parse_chunk(chunk)
         if not parsed:
             continue
