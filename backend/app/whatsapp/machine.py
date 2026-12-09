@@ -12,7 +12,8 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from app.billing import now_iso
+from app.billing import normalize_discount, now_iso
+from app.customer import apply_customer, customer_dict
 from app.gst import D, money_str
 from app.i18n import reset_lang, set_lang, t
 from app.llm import parse_utterance
@@ -21,7 +22,7 @@ from app.parser import parse as rule_parse
 from app.textnorm import for_parse
 from app.whatsapp import copy
 from app.whatsapp.pdf import build_pdf, format_when
-from app.whatsapp.pricing import price_lines
+from app.whatsapp.pricing import price_lines, shop_layout
 
 _SKIP_EXACT = {
     "skip",
@@ -60,8 +61,11 @@ def new_conversation(phone: str, lang: str) -> dict:
         "lines": [],
         "effects": [],
         "pending": None,
-        # Optional. Never asked, so a complete order does not wait on it.
-        "customer_name": None,
+        # Optional. Used when the shopkeeper says them. Never asked for.
+        "customer": {"name": "", "phone": "", "gstin": "", "state": ""},
+        "discount_kind": "",
+        "discount_value": "0",
+        "gst_mode": "inclusive",
         "lang": lang,
         "created_at": now_iso(),
     }
@@ -113,6 +117,10 @@ def _step(conv: dict, text: str, lang: str, next_number) -> Outcome:
         conv["created_at"] = now_iso()
         return Outcome([Outgoing("text", t("clear"))])
 
+    side = _take_side(conv, text, lang)
+    if side is not None:
+        return side
+
     if conv.get("phase") == "asking" and conv.get("pending"):
         pending = conv["pending"]
         if is_skip(text):
@@ -145,7 +153,82 @@ def _reset(conv: dict) -> None:
     conv["lines"] = []
     conv["effects"] = []
     conv["pending"] = None
-    conv["customer_name"] = None
+    conv["customer"] = {"name": "", "phone": "", "gstin": "", "state": ""}
+    conv["discount_kind"] = ""
+    conv["discount_value"] = "0"
+    conv["gst_mode"] = "inclusive"
+
+
+def _blank_customer(conv: dict) -> dict:
+    current = conv.get("customer")
+    if not isinstance(current, dict):
+        current = {"name": "", "phone": "", "gstin": "", "state": ""}
+        conv["customer"] = current
+    return current
+
+
+def _take_side(conv: dict, text: str, lang: str) -> Outcome | None:
+    """A volunteered customer or a bill discount. Not one of the two item questions."""
+    parsed = rule_parse(text)
+    action = parsed.get("action")
+    if action == "customer":
+        error = _remember_customer(conv, parsed)
+        if error:
+            return Outcome([Outgoing("text", error)])
+        name = _blank_customer(conv).get("name") or ""
+        note = t("customer_saved")
+        if name:
+            note = f"{note}: {name}"
+        return _after_side(conv, lang, note)
+    if action == "discount":
+        try:
+            kind, value = normalize_discount(
+                (parsed.get("discount") or {}).get("kind", ""),
+                (parsed.get("discount") or {}).get("value", "0"),
+            )
+        except ValueError as exc:
+            return Outcome([Outgoing("text", str(exc))])
+        conv["discount_kind"] = kind
+        conv["discount_value"] = value
+        if kind == "percent":
+            note = t("discount_percent", n=value)
+        elif kind == "flat":
+            note = t("discount_flat", n=value)
+        else:
+            note = t("discount_cleared")
+        return _after_side(conv, lang, note)
+    return None
+
+
+def _remember_customer(conv: dict, parsed: dict) -> str | None:
+    current = _blank_customer(conv)
+    bill = Bill(
+        customer_name=current.get("name") or "",
+        customer_phone=current.get("phone") or "",
+        customer_gstin=current.get("gstin") or "",
+        customer_state=current.get("state") or "",
+    )
+    try:
+        apply_customer(bill, parsed.get("customer") or {})
+    except ValueError as exc:
+        return str(exc)
+    conv["customer"] = customer_dict(bill)
+    return None
+
+
+def _after_side(conv: dict, lang: str, note: str) -> Outcome:
+    if conv.get("phase") == "asking" and conv.get("pending"):
+        return Outcome([Outgoing("text", f"{note}\n{conv['pending']['question']}")])
+    if not conv.get("lines") and conv.get("asked", 0) < 2:
+        conv["asked"] = int(conv.get("asked") or 0) + 1
+        conv["phase"] = "asking"
+        conv["pending"] = {
+            "kind": "no_item",
+            "question": copy.with_hint(t("ask_items"), lang),
+            "context": {"kind": "no_item"},
+        }
+        return Outcome([Outgoing("text", f"{note}\n{conv['pending']['question']}")])
+    return Outcome([Outgoing("text", note)])
 
 
 def _ingest(conv: dict, text: str, *, reset: bool) -> None:
@@ -156,7 +239,6 @@ def _ingest(conv: dict, text: str, *, reset: bool) -> None:
         conv["effects"] = []
         conv["pending"] = None
         conv["asked"] = 0
-        conv["customer_name"] = None
         conv["created_at"] = now_iso()
     db = SessionLocal()
     try:
@@ -306,17 +388,42 @@ def _first_issue(conv: dict, lang: str) -> dict | None:
     return None
 
 
+def _load_layout() -> dict:
+    from app.db import SessionLocal
+    from app.layout_settings import default_layout
+
+    db = SessionLocal()
+    if db is None:
+        return default_layout()
+    try:
+        return shop_layout(db)
+    finally:
+        db.close()
+
+
 def _finish(conv: dict, lang: str, next_number) -> Outcome:
     priced = [line for line in conv["lines"] if line.get("unit_price")]
     unpriced = [line["name"] for line in conv["lines"] if not line.get("unit_price")]
     created = conv.get("created_at") or now_iso()
+    customer = dict(_blank_customer(conv))
+    discount_kind = conv.get("discount_kind") or ""
+    discount_value = str(conv.get("discount_value") or "0")
+    gst_mode = conv.get("gst_mode") or "inclusive"
+    layout = _load_layout()
     _reset(conv)
     conv["created_at"] = created
     if not priced:
         return Outcome([Outgoing("text", copy.could_not(lang))])
     number = int(next_number())
-    view = price_lines(priced)
+    view = price_lines(
+        priced,
+        customer=customer,
+        discount_kind=discount_kind,
+        discount_value=discount_value,
+        gst_mode=gst_mode,
+    )
     when = format_when(created)
+    business = (layout.get("businessName") or "").strip()
     text = copy.summary_text(
         number=number,
         when=when,
@@ -324,6 +431,8 @@ def _finish(conv: dict, lang: str, next_number) -> Outcome:
         totals=view["totals"],
         unpriced=unpriced,
         lang=lang,
+        business_name=business,
+        customer=customer,
     )
     pdf = build_pdf(
         number=number,
@@ -332,6 +441,9 @@ def _finish(conv: dict, lang: str, next_number) -> Outcome:
         totals=view["totals"],
         unpriced=unpriced,
         lang=lang,
+        business_name=business,
+        customer=customer,
+        layout=layout,
     )
     payable = view["totals"]["payable"]
     return Outcome(

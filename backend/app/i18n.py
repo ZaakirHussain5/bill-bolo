@@ -91,6 +91,56 @@ MESSAGES: dict[str, dict[str, str]] = {
         "hinglish": "Bill bhejne se pehle {name} ka rate daaliye.",
         "hi": "बिल भेजने से पहले {name} का रेट डालिए।",
     },
+    "customer_saved": {
+        "en": "Customer saved",
+        "hinglish": "Grahak save ho gaya",
+        "hi": "ग्राहक सेव हो गया",
+    },
+    "bad_phone": {
+        "en": "Phone needs 10 digits, starting with 6, 7, 8 or 9.",
+        "hinglish": "Phone 10 digit ka hona chahiye, 6, 7, 8 ya 9 se.",
+        "hi": "फ़ोन 10 अंक का होना चाहिए, 6, 7, 8 या 9 से।",
+    },
+    "bad_gstin": {
+        "en": "GSTIN should be 15 characters, like 29ABCDE1234F1Z5.",
+        "hinglish": "GSTIN 15 akshar ka hona chahiye, jaise 29ABCDE1234F1Z5.",
+        "hi": "GSTIN 15 अक्षर का होना चाहिए, जैसे 29ABCDE1234F1Z5।",
+    },
+    "bad_state": {
+        "en": "That is not a state or union territory.",
+        "hinglish": "Yeh koi state ya union territory nahi hai.",
+        "hi": "यह कोई राज्य या केंद्र शासित प्रदेश नहीं है।",
+    },
+    "bad_discount": {
+        "en": "Discount must be a percent from 0 to 100, or a flat amount that is not negative.",
+        "hinglish": "Discount 0 se 100 percent, ya flat amount zero se upar hona chahiye.",
+        "hi": "छूट 0 से 100 प्रतिशत हो, या फ्लैट रकम शून्य से कम न हो।",
+    },
+    "bad_gst_mode": {
+        "en": "GST must be inclusive or exclusive.",
+        "hinglish": "GST inclusive ya exclusive hona chahiye.",
+        "hi": "GST inclusive या exclusive होना चाहिए।",
+    },
+    "bad_tax_split": {
+        "en": "Tax must be auto, CGST+SGST, or IGST.",
+        "hinglish": "Tax auto, CGST+SGST, ya IGST hona chahiye.",
+        "hi": "टैक्स auto, CGST+SGST, या IGST होना चाहिए।",
+    },
+    "discount_percent": {
+        "en": "Discount {n} percent",
+        "hinglish": "{n} percent discount laga diya",
+        "hi": "{n} प्रतिशत छूट लगा दी",
+    },
+    "discount_flat": {
+        "en": "Discount {n} rupees",
+        "hinglish": "{n} rupaye discount laga diya",
+        "hi": "{n} रुपये की छूट लगा दी",
+    },
+    "discount_cleared": {
+        "en": "Discount removed",
+        "hinglish": "Discount hata diya",
+        "hi": "छूट हटा दी",
+    },
 }
 
 _UNIT_WORDS = {

@@ -5,12 +5,13 @@ import json
 
 import pytest
 
+from app.db import normalize_database_url
 from app.whatsapp.audio import prepare_audio
 from app.whatsapp.deps import Deps, set_deps
 from app.whatsapp.graph import CaptureGraph
 from app.whatsapp.payloads import text_payload, voice_payload
 from app.whatsapp.signature import sign
-from app.whatsapp.store import MemoryStore, SqlStore, normalize_db_url
+from app.whatsapp.store import MemoryStore, SqlStore, open_store
 
 
 @pytest.fixture(autouse=True)
@@ -137,7 +138,13 @@ def test_simulator_endpoint(client, monkeypatch):
 
 
 def test_sqlite_store_roundtrip(tmp_path):
-    store = SqlStore(f"sqlite:///{tmp_path / 'wa.db'}", "sqlite")
+    from sqlalchemy import create_engine
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'wa.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    store = SqlStore(engine)
     assert store.backend() == "sqlite"
     assert store.claim("wamid.1") is True
     assert store.claim("wamid.1") is False
@@ -145,19 +152,32 @@ def test_sqlite_store_roundtrip(tmp_path):
     assert store.claim("wamid.1") is True
     store.finish("wamid.1")
     assert store.claim("wamid.1") is False
-    store.save_conv("+91 98000 11122", {"phase": "asking", "lines": [{"name": "Atta"}], "customer_name": None})
+    store.save_conv("+91 98000 11122", {"phase": "asking", "lines": [{"name": "Atta"}]})
     loaded = store.get_conv("919800011122")
     assert loaded["lines"][0]["name"] == "Atta"
-    assert loaded["customer_name"] is None
     assert store.next_bill_number() == 1
     assert store.next_bill_number() == 2
 
 
+def test_chats_share_the_app_database(client, monkeypatch):
+    from sqlalchemy import inspect
+
+    from app.db import engine
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("WHATSAPP_STATE", raising=False)
+    store = open_store()
+    assert store.backend() == "sqlite"
+    names = set(inspect(engine).get_table_names())
+    assert "bills" in names
+    assert "wa_conversations" in names
+
+
 def test_postgres_url_normalization():
-    assert normalize_db_url("postgres://user:pass@db.example/bolo") == "postgresql+psycopg://user:pass@db.example/bolo"
-    assert normalize_db_url("postgresql://user:pass@db.example/bolo") == "postgresql+psycopg://user:pass@db.example/bolo"
+    assert normalize_database_url("postgres://user:pass@db.example/bolo") == "postgresql+psycopg://user:pass@db.example/bolo"
+    assert normalize_database_url("postgresql://user:pass@db.example/bolo") == "postgresql+psycopg://user:pass@db.example/bolo"
     assert (
-        normalize_db_url("postgresql+psycopg://user:pass@db.example/bolo")
+        normalize_database_url("postgresql+psycopg://user:pass@db.example/bolo")
         == "postgresql+psycopg://user:pass@db.example/bolo"
     )
 

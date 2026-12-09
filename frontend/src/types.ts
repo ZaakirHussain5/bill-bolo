@@ -9,6 +9,8 @@ export type Line = {
   gst_rate: string;
   heard: string;
   needs_rate: boolean;
+  discount_kind: string;
+  discount_value: string;
   gross: string | null;
 };
 
@@ -17,7 +19,15 @@ export type Breakup = {
   taxable: string;
   cgst: string;
   sgst: string;
+  igst: string;
   gross: string;
+};
+
+export type Customer = {
+  name: string;
+  phone: string;
+  gstin: string;
+  state: string;
 };
 
 export type Bill = {
@@ -26,10 +36,20 @@ export type Bill = {
   day_label: string;
   time_label: string;
   status: string;
+  customer: Customer;
   lines: Line[];
+  subtotal: string;
+  discount_total: string;
+  discount_kind: string;
+  discount_value: string;
+  gst_mode: string;
+  tax_split: string;
+  tax_split_applied: string;
+  shop_state: string;
   taxable_total: string;
   cgst_total: string;
   sgst_total: string;
+  igst_total: string;
   gross_total: string;
   round_off: string;
   payable: string;
@@ -100,6 +120,7 @@ export type BillSummary = {
   is_active: boolean;
   item_count: number;
   names: string[];
+  customer_name: string;
   payable: string;
   payable_rupees: number;
 };
@@ -113,4 +134,4 @@ export type AppConfig = {
   languages?: string[];
 };
 
-export type Screen = "billing" | "catalogue" | "history";
+export type Screen = "billing" | "catalogue" | "history" | "layout";

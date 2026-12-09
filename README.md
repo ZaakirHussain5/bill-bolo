@@ -16,13 +16,17 @@ More: [tablet](docs/screenshots/billing-tablet.png) · [“Which one?” disambi
 
 - **Hands-free.** Tap the mic once. It keeps listening; when you pause for about 1.7 s (`SILENCE_MS` in `frontend/src/voice.ts`) the utterance is sent and listening resumes. Recognised text is not echoed on screen; a waveform and a one-line status (“Hearing you…”, “Working on it…”) show what is happening. The mic is muted while the app speaks so it does not hear itself. Tap again to stop. “Type instead” opens a small text box as a fallback.
 - **Unknown items go on the bill.** An item that is not in the catalogue, said with a quantity (“one kilo quinoa”), is added as a line with an empty rate box outlined in red and marked **Rate required**. It is left out of the total, and WhatsApp, UPI and print stay disabled (with the reason shown, and spoken if you say “send the bill”) until every rate is filled. Enter the rate, pick GST, and keep **Save to catalogue** ticked to remember it.
+- **Bill layout.** Layout (a tab on the phone, a section on a wider screen) sets the logo, business name, address, phone, GSTIN, footer and what to show. Paper is Thermal 58mm, Thermal 80mm or A4. The preview is the same receipt `window.print` uses: named pages set the size (`58mm`, `80mm` or A4) and the margins. The logo stays on the device. The other fields are also saved through `PUT /api/settings/layout`, which today is the same SQLite file as the bills.
+- **Discount before tax.** A bill discount is either a percent or a flat rupee amount, and a line can take its own percent. Both come off before GST. Say `paanch percent discount`, `5% off`, `20 rupaye discount` or `bees rupees discount`; `discount hatao` clears it. GST stays inclusive unless you switch the bill to exclusive. CGST+SGST is the default; IGST is used when you choose it, or automatically when the customer's state and the shop's state are both set and they differ. The summary shows Subtotal, Discount, Taxable value, CGST, SGST or IGST, Round off and Grand total. The payable is still the grand total rounded half-up to the rupee.
+- **If voice fails, tap.** A denied microphone, a browser without speech recognition, a network or transcription error, an empty result, or a low-confidence result (only when the browser reports a real score below 0.45; a reported 0 is treated as unknown) opens a touch fallback: search the catalogue, chips for atta, Parle-G, milk, sugar, rice and oil, **Try again**, and **Edit text**. The correction field is the only place a transcript is shown, and only after voice has failed. Each line has − / + quantity, a tap on the rate to edit it, and delete by × or by swiping left. If the network drops, an **Offline, saved on device** badge stays up and the open bill remains in `localStorage` until the edits can be sent.
+- **Customer, when you have one.** On the bill, “Customer” opens an optional name, phone, GSTIN and state. It is stored with that bill and printed on the receipt and the WhatsApp text. You can type it, or say `customer name Ramesh Kumar`, `customer phone 9845012345`, `gstin 29ABCDE1234F1Z5`, or `customer state Karnataka` (Hindi `ग्राहक का नाम` / `ग्राहक का राज्य` works too). State is kept so a later bill can choose CGST+SGST or IGST. A normal sale such as `two kilo atta` is unchanged.
 - **Follow-up questions.** If an utterance is not a billing request or is incomplete, the app asks instead of guessing, on screen and aloud, in the chosen language, and the next answer is applied in context:
   - small talk or noise (“hello, what's the weather”) → “Sorry, I didn't catch an item. Which items should I add?”
   - an item with no quantity (“atta”) → “How many kilos of Aashirvaad Atta?” → answer “three”
   - a quantity with no item (“two”) → “Which item do you want 2 of?” → answer “Maggi”
   - an ambiguous name (“one soap”) still shows the **Which one?** chips.
 
-**Live demo:** https://bill-bolo.vercel.app (Vercel; open in Chrome for the mic. Demo data resets on cold start.)
+**Live demo:** https://bill-bolo.vercel.app (Vercel; open in Chrome for the mic. Demo data resets on cold start.) The counter is at `/app`. `/` explains the product. WhatsApp voice-note billing is a working MVP on this branch (see below); it is not on the live site until this branch is merged.
 
 ## Quickstart
 
@@ -75,8 +79,43 @@ Docker Compose reads a `.env` file in this directory (see `.env.example`) and in
 | `SARVAM_MODE` / `SARVAM_LANGUAGE` | optional | per language (see above) | Override Saaras v4 `mode` (`transcribe`, `translit`, `codemix`, …) and `language_code` (`en-IN`, `hi-IN`, `unknown`). |
 | `UPI_VPA` | optional | `billbolo@upi` | Payee VPA in `upi://pay`. Amount is the rounded payable. Replace with the shop’s VPA. |
 | `UPI_PAYEE_NAME` | optional | `Bill Bolo` | Payee name (`pn`) on the UPI URI. |
-| `DATABASE_PATH` | optional | `/data/billbolo.db` in Docker, `data/billbolo.db` locally | SQLite file. The Docker volume keeps it across restarts. |
+| `DATABASE_PATH` | optional | `/data/billbolo.db` in Docker, `data/billbolo.db` locally | SQLite file, used when `DATABASE_URL` is unset. The Docker volume keeps it across restarts. On Vercel this is `/tmp/billbolo.db` and it is wiped on a cold start. |
+| `DATABASE_URL` | optional | empty | Postgres URL. `postgres://` and `postgresql://` are loaded with psycopg (`postgresql+psycopg://`). When this is set, SQLite is not used. This repo does not provision a database. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | empty | Google sign-in. If either is missing, the Google button is hidden and demo sign-in is offered. |
+| `GOOGLE_REDIRECT_URI` | optional | `{public origin}/api/auth/google/callback` | Override only if the app cannot see its own public origin. |
+| `SESSION_SECRET` | optional | a fixed demo value | HMAC key for the session cookie. Set a long random string before a public deploy. The demo default is not a secret. |
 | `STATIC_DIR` | optional | `/app/static` in Docker | Built frontend. FastAPI serves it on the same port as `/api`. |
+
+## Google sign-in
+
+The counter at `/app` asks for a sign-in, then a plan, then the bill. Plans are **Free** and **Pro**. The screen says that no payment is taken. Both plans open the same demo. Nothing is charged and no payment provider is called.
+
+Without `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, the Google button is hidden. **Demo sign-in** creates a local shop named Demo shop. It does not talk to Google.
+
+What to create in Google Cloud Console, when you want the real button:
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or pick a project.
+2. **APIs & Services → OAuth consent screen**. User type **External**. App name `Bill Bolo`. Add a support email. Scopes are the default non-sensitive ones: `openid`, `email`, `profile`. While the app is in **Testing**, add the Google accounts that should be allowed to sign in.
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID → Web application**.
+4. **Authorized JavaScript origins**
+   - `http://localhost:8080`
+   - `https://bill-bolo.vercel.app`
+   - the preview origin Vercel gives this pull request, `https://<name>.vercel.app`
+5. **Authorized redirect URIs** (the path is fixed)
+   - `http://localhost:8080/api/auth/google/callback`
+   - `https://bill-bolo.vercel.app/api/auth/google/callback`
+   - `https://<preview>.vercel.app/api/auth/google/callback`
+6. Copy the client id and client secret into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on Vercel (and in a local `.env`). Do not commit them.
+7. Set `SESSION_SECRET` to a long random string on Vercel. If it is empty, the cookie is signed with a fixed demo value that anyone can read in this repository.
+8. Set `GOOGLE_REDIRECT_URI` only if the host the app sees is not the public one. Otherwise leave it empty. The app builds the redirect as `{origin}/api/auth/google/callback`, using `X-Forwarded-Proto` and `X-Forwarded-Host` when a proxy sends them.
+
+After the first Google sign-in the plan screen is shown. Pick Free or Pro. The choice is stored on the user row. Sign out is in the counter header.
+
+Bills and the layout text are kept per signed-in user. The catalogue stays shared. With no cookie, the API still serves one anonymous shop, which is what the tests use.
+
+## Database
+
+SQLite is the default. On Vercel the file is `/tmp/billbolo.db` and a cold start creates it again, so bills and sign-ins disappear. Set `DATABASE_URL` to a Postgres URL you already have (for example a Neon or Supabase free database) and the app uses that instead. `postgres://` and `postgresql://` are rewritten to `postgresql+psycopg://`. This change does not create the database.
 
 ## Architecture
 
@@ -115,11 +154,11 @@ flowchart LR
 
 ## Deploying to Vercel
 
-The repo also deploys to Vercel as-is (this does not change `docker compose up`). `vercel.json` builds the Vite app from `frontend/` as static files and routes `/api/*` to `api/index.py`, which loads the same FastAPI app on Vercel's Python runtime. Root `requirements.txt` mirrors `backend/requirements.txt` for the function. No env vars are needed (browser speech-to-text, rule parser). On Vercel, SQLite lives in `/tmp` and is re-seeded on each cold start, so saved bills and catalogue edits are temporary; the first request after idle can take a few seconds. The Python function's `maxDuration` is 60 seconds so a WhatsApp voice note can be transcribed after the webhook has already returned 200 (see below).
+The repo also deploys to Vercel as-is (this does not change `docker compose up`). `vercel.json` builds the Vite app from `frontend/` as static files and routes `/api/*` to `api/index.py`, which loads the same FastAPI app on Vercel's Python runtime. Root `requirements.txt` mirrors `backend/requirements.txt` for the function. No env vars are needed for the counter (browser speech-to-text, rule parser). On Vercel, SQLite lives in `/tmp` and is re-seeded on each cold start, so saved bills and catalogue edits are temporary, unless `DATABASE_URL` points at Postgres. The first request after idle can take a few seconds. The Python function's `maxDuration` is 60 seconds so a WhatsApp voice note can be transcribed after the webhook has already returned 200 (see below).
 
 ## WhatsApp
 
-A shopkeeper sends a voice note to the Bill Bolo WhatsApp number. The bot transcribes it, prices a bill with the same parser and GST code as the app, asks at most two short follow-ups if a quantity or a price is missing, and replies with a text summary and a PDF. Customer name is optional and is not asked, so a complete order finishes in one turn. Replies use `WHATSAPP_LANGUAGE`, or `APP_LANGUAGE` when that is unset (`en`, `hinglish`, `hi`).
+A shopkeeper sends a voice note to the Bill Bolo WhatsApp number. The bot transcribes it, prices a bill with the same parser and GST code as the counter (discount before tax, inclusive GST unless a bill says otherwise), asks at most two short follow-ups if a quantity or a price is missing, and replies with a text summary and a PDF. A customer name, phone, GSTIN or state is used when the shopkeeper says it, and is not required. Replies use `WHATSAPP_LANGUAGE`, or `APP_LANGUAGE` when that is unset (`en`, `hinglish`, `hi`). The PDF header uses the shop name from the bill layout when one is saved.
 
 ```mermaid
 flowchart LR
@@ -139,9 +178,9 @@ flowchart LR
   pdf -->|text, then PDF| shop
 ```
 
-The webhook answers as soon as the signature checks out. Meta retries any non-200 for days and expects a fast acknowledgement, while Vercel freezes a Python function after the response unless the work is registered as a FastAPI background task. That task is the Python equivalent of `waitUntil`: it keeps running until it finishes or `maxDuration` (60s) is hit. The incoming message id is claimed before the task starts, so a retry during transcription does not bill twice. If the task fails, the id is marked failed and a later retry can run it again. `WHATSAPP_SYNC=1` does the work before returning, for a host that does not keep background tasks alive.
+The webhook answers as soon as the signature checks out. Meta retries any non-200 for days and expects a fast acknowledgement, while Vercel freezes a Python function after the response unless the work is registered as a FastAPI background task. That task is the Python equivalent of `waitUntil`: it keeps running until it finishes or `maxDuration` (60s) is hit. The incoming message id is claimed first, so a retry during transcription does not bill twice. If the task fails, the id is marked failed and a later retry can run it again. `WHATSAPP_SYNC=1` does the work before returning, for a host that does not keep background tasks alive.
 
-Conversation state is per phone number, in `wa_conversations` / `wa_messages`. If `DATABASE_URL` is set, that store is Postgres (the URL is only used, never provisioned). Otherwise it is a SQLite file next to the catalogue database. `WHATSAPP_STATE=memory` keeps it in the process. On Vercel the SQLite file is under `/tmp`: it does not survive a cold start and it is not shared across instances.
+Conversation rows (`wa_conversations`, `wa_messages`) sit in the same database as the catalogue. That is Postgres when `DATABASE_URL` is set, via `app.db.database_url`, and the app's SQLite file otherwise. `WHATSAPP_STATE=memory` keeps the chats in the process. On Vercel, without `DATABASE_URL`, SQLite is under `/tmp` and does not survive a cold start. This repo does not provision a database.
 
 Voice notes arrive as Ogg Opus and are passed straight to the existing OpenAI `gpt-transcribe` path (`OPENAI_API_KEY`, never sent to the browser and never written to the repo). Other audio types are converted with ffmpeg when it is installed. The Vercel Python image does not include ffmpeg; WhatsApp voice notes do not need it. The Hindi PDF embeds Noto Sans and Noto Sans Devanagari (SIL Open Font License, `backend/app/whatsapp/fonts/OFL.txt`) and shapes Devanagari with HarfBuzz, so matras and conjuncts such as बिल and पक्का render as Hindi.
 
@@ -151,7 +190,7 @@ Nothing here calls Meta unless `WHATSAPP_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID` a
 PYTHONPATH=backend python scripts/whatsapp_sim.py
 ```
 
-That posts signed voice-note and text webhooks, stubs transcription, and prints the replies. `POST /api/whatsapp/simulate` does the same over HTTP when `WHATSAPP_SIMULATOR=1`. Leave that off in production.
+That posts signed voice-note and text webhooks, stubs transcription, and prints the replies. `POST /api/whatsapp/simulate` does the same over HTTP when `WHATSAPP_SIMULATOR=1`. Leave that off in production. The public privacy policy is `/privacy` and the terms are `/terms`. Meta asks for the privacy policy URL when the app is published. After this branch is on `main`, that URL is `https://bill-bolo.vercel.app/privacy`.
 
 | Variable | Required | Default | What it does |
 | --- | --- | --- | --- |
@@ -162,9 +201,8 @@ That posts signed voice-note and text webhooks, stubs transcription, and prints 
 | `WHATSAPP_GRAPH_VERSION` | optional | `v26.0` | Graph API version in the URL. |
 | `WHATSAPP_LANGUAGE` | optional | `APP_LANGUAGE` | Reply language: `en`, `hinglish`, or `hi`. |
 | `OPENAI_API_KEY` | for voice notes | empty | Existing server speech-to-text. Text messages still work without it. |
-| `DATABASE_URL` | optional | empty | Postgres for conversation state, if you already have one. |
-| `WHATSAPP_STATE` | optional | `sqlite` | `memory` to skip the file. Ignored when `DATABASE_URL` is set. |
-| `WHATSAPP_DB_PATH` | optional | next to the catalogue db | SQLite file for conversation state. |
+| `DATABASE_URL` | optional | empty | Same database as the rest of the app, including WhatsApp chats. |
+| `WHATSAPP_STATE` | optional | the app database | `memory` to skip the database. |
 | `WHATSAPP_SIMULATOR` | optional | off | `1` enables `POST /api/whatsapp/simulate`. Do not set this on Vercel. |
 | `WHATSAPP_ALLOW_UNSIGNED` | optional | off | `1` accepts unsigned posts. Local debugging only. |
 | `WHATSAPP_SYNC` | optional | off | `1` finishes the bill before the webhook returns 200. |
@@ -179,7 +217,7 @@ Meta's dashboard is the source of truth; these are the clicks as of their late-2
 2. Open the app, start the WhatsApp use case, and create or select a WhatsApp Business Account. Meta assigns a **test business number**. You do not register your own SIM for the demo.
 3. In **API setup**, copy three values: the test number's **phone number ID** (a long numeric id, not the phone number), a **temporary access token** from Generate token, and from **App settings → Basic** the **app secret**. The temporary token expires in about 24 hours, sometimes sooner. For 13 Dec, create a system user in **Business settings → System users**, assign it the app (Manage app) and the WhatsApp account (full control), and generate a token with `business_management`, `whatsapp_business_messaging`, and `whatsapp_business_management`. That token is `WHATSAPP_TOKEN`.
 4. In API setup, **add your own WhatsApp number as a recipient** and enter the confirmation code WhatsApp sends you. A test number only delivers to numbers on this list, and the list holds **5 numbers**.
-5. Choose a long random string and put it in `WHATSAPP_VERIFY_TOKEN`. Under the WhatsApp use case, open **Configuration** (webhook). Set the callback URL to `https://bill-bolo.vercel.app/api/whatsapp/webhook` and the verify token to the same string. Meta sends a GET; the app must already be deployed with that env var or verification fails.
+5. Choose a long random string and put it in `WHATSAPP_VERIFY_TOKEN`. Under the WhatsApp use case, open **Configuration** (webhook). Set the callback URL to `https://bill-bolo.vercel.app/api/whatsapp/webhook` and the verify token to the same string. Meta sends a GET; the app must already be deployed with that env var or verification fails. Set the privacy policy URL to `https://bill-bolo.vercel.app/privacy`.
 6. Subscribe to the **`messages`** field. Status events can be ignored; the handler skips them.
 7. Set the env vars on the Vercel project (Production), not in the repo:
 
@@ -193,9 +231,9 @@ WHATSAPP_LANGUAGE=hi
 OPENAI_API_KEY=...
 ```
 
-`APP_LANGUAGE` is the fallback when `WHATSAPP_LANGUAGE` is empty. A new deployment picks up env changes on the next cold start. Do not set `WHATSAPP_SIMULATOR` or `WHATSAPP_ALLOW_UNSIGNED`.
+`APP_LANGUAGE` is the fallback when `WHATSAPP_LANGUAGE` is empty. A new deployment picks up env changes on the next cold start. Do not set `WHATSAPP_SIMULATOR` or `WHATSAPP_ALLOW_UNSIGNED`. The contact address on `/privacy` and `/terms` is `privacy@billbolo.example` until it is edited in `frontend/src/legal.ts`.
 
-Send a voice note from the allow-listed phone to the test number, for example "दो किलो आटा, एक पारले-जी, तीन अमूल दूध". The reply is a text bill for ₹178.00 and a PDF. An unknown item ("एक किलो क्विनोआ") gets one rate question; answer `90` by text or another voice note.
+Send a voice note from the allow-listed phone to the test number, for example "दो किलो आटा, एक पारले-जी, तीन अमूल दूध". The reply is a text bill for ₹178.00 and a PDF. An unknown item ("एक किलो क्विनोआ") gets one rate question; answer `90` by text or another voice note. "Customer name Ramesh" or "10 percent discount", said on their own, are saved onto the next bill.
 
 ### Limits worth knowing before the demo
 
@@ -204,10 +242,11 @@ Send a voice note from the allow-listed phone to the test number, for example "�
 - **Token lifetime.** A token from "Generate access token" on the API setup page will die before or during the finale. Use the system-user token.
 - **Stay in development mode** for the test number. Live mode needs a display name, icon, and app review, and is not required to demo the test number.
 - **Throughput.** Cloud API allows roughly one message every six seconds to the same person. A text bill followed by a PDF is within that. From 1 October 2026, service replies past 1,000 a month on a business number are billed; a demo will not get there, and the test number needs no card.
-- **State on Vercel.** Without `DATABASE_URL`, an in-flight question can be forgotten if the instance goes cold between the voice note and the answer. For a single demo that is usually fine; answer promptly. Postgres is used only when `DATABASE_URL` is already set.
-- **The PDF goes back to the shopkeeper**, in the same chat. Forwarding it to a customer is a normal WhatsApp forward. The bill does not ask for the customer's name.
+- **State on Vercel.** Without `DATABASE_URL`, an in-flight question can be forgotten if the instance goes cold between the voice note and the answer. For a single demo that is usually fine; answer promptly. Postgres is the same `DATABASE_URL` the rest of the app uses.
+- **The PDF goes back to the shopkeeper**, in the same chat. Forwarding it to a customer is a normal WhatsApp forward.
 
 ![Hindi bill PDF from a voice note](docs/screenshots/whatsapp-bill-hi.png)
+
 
 ## Matching and disambiguation
 

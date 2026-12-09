@@ -31,7 +31,7 @@ def _pdf(outcome):
 def test_complete_order_finishes_without_a_question(client):
     conv, outcome = _step("do kilo atta, ek Parle-G, teen Amul doodh", lang="hinglish")
     assert conv["phase"] == "ready"
-    assert conv["customer_name"] is None
+    assert (conv.get("customer") or {}).get("name", "") == ""
     assert conv["asked"] == 0
     body = _texts(outcome)[0]
     assert "?" not in body
@@ -74,7 +74,7 @@ def test_missing_quantity_then_an_answer(client):
     body = _texts(done)[0]
     assert "₹84.00" in body
     assert conv["phase"] == "ready"
-    assert conv["customer_name"] is None
+    assert (conv.get("customer") or {}).get("name", "") == ""
     _pdf(done)
 
 
@@ -192,3 +192,55 @@ def test_parse_rate_and_skip_words():
     assert is_skip("छोड़ो")
     assert is_skip("Chhod do")
     assert not is_skip("two kilo atta")
+
+
+def test_volunteered_customer_is_printed(client):
+    conv, asked = _step("customer name Ramesh phone 9876543210", lang="en")
+    assert "Ramesh" in _texts(asked)[0]
+    assert "?" in _texts(asked)[0]
+    _conv, done = _step("do kilo atta", lang="en", conv=conv)
+    body = _texts(done)[0]
+    assert "Ramesh" in body
+    assert "9876543210" in body
+    assert "₹84.00" in body
+
+
+def test_discount_comes_off_before_tax(client):
+    conv, asked = _step("10 percent discount", lang="en")
+    assert "10" in _texts(asked)[0]
+    _conv, done = _step("do kilo atta, ek Parle-G, teen Amul doodh", lang="en", conv=conv)
+    body = _texts(done)[0]
+    assert "Discount ₹17.80" in body
+    assert "₹160.00" in body
+    assert "₹178.00" not in body.split("Total", 1)[-1]
+
+
+def test_business_name_heads_the_bill(client):
+    from app.db import SessionLocal
+    from app.layout_settings import default_layout, dumps_layout
+    from app.models import Setting
+
+    db = SessionLocal()
+    layout = default_layout()
+    layout["businessName"] = "Sharma Kirana"
+    db.merge(Setting(key="layout", value=dumps_layout(layout)))
+    db.commit()
+    db.close()
+    _conv, outcome = _step("do kilo atta", lang="en")
+    assert _texts(outcome)[0].startswith("Sharma Kirana")
+
+
+def test_other_state_uses_igst(client):
+    from app.db import SessionLocal
+    from app.models import Setting
+
+    db = SessionLocal()
+    db.merge(Setting(key="shop_state", value="Maharashtra"))
+    db.commit()
+    db.close()
+    conv, _asked = _step("customer name Ramesh state Karnataka", lang="en")
+    _conv, done = _step("do kilo atta", lang="en", conv=conv)
+    body = _texts(done)[0]
+    assert "Karnataka" in body
+    assert "IGST" in body
+    assert "CGST" not in body

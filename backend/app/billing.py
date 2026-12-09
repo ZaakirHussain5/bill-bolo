@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import upi_payee, upi_vpa
+from app.customer import apply_customer, customer_dict
 from app.i18n import t, unit_word
 from app.gst import D, money_str, price_bill, qty_str, rupee_speech
 from app.matcher import find_bill_line, match_item
@@ -48,33 +49,59 @@ def items_by_id(db: Session) -> dict[int, Item]:
     return {item.id: item for item in db.scalars(select(Item)).all()}
 
 
+def acting_user_id(db: Session) -> int | None:
+    from app.auth import request_user_id
+    from app.models import User
+
+    user_id = request_user_id()
+    if user_id is None or db.get(User, user_id) is None:
+        return None
+    return user_id
+
+
+def scoped_key(name: str, user_id: int | None) -> str:
+    return name if user_id is None else f"{name}:{user_id}"
+
+
+def owns(bill: Bill, user_id: int | None) -> bool:
+    if user_id is None:
+        return bill.user_id is None
+    return bill.user_id == user_id
+
+
 def get_active_bill(db: Session) -> Bill | None:
-    raw = _get_setting(db, "active_bill_id")
+    user_id = acting_user_id(db)
+    raw = _get_setting(db, scoped_key("active_bill_id", user_id))
     if not raw:
         return None
-    return db.get(Bill, int(raw))
+    bill = db.get(Bill, int(raw))
+    if bill is None or not owns(bill, user_id):
+        return None
+    return bill
 
 
 def get_or_create_active(db: Session) -> Bill:
+    user_id = acting_user_id(db)
     bill = get_active_bill(db)
     if bill is None:
-        bill = Bill(created_at=now_iso(), status="open")
+        bill = Bill(created_at=now_iso(), status="open", user_id=user_id)
         db.add(bill)
         db.flush()
-        _set_setting(db, "active_bill_id", str(bill.id))
+        _set_setting(db, scoped_key("active_bill_id", user_id), str(bill.id))
         db.commit()
         db.refresh(bill)
     return bill
 
 
 def start_new_bill(db: Session) -> Bill:
+    user_id = acting_user_id(db)
     current = get_active_bill(db)
     if current is not None and current.lines:
         current.status = "closed"
-        bill = Bill(created_at=now_iso(), status="open")
+        bill = Bill(created_at=now_iso(), status="open", user_id=user_id)
         db.add(bill)
         db.flush()
-        _set_setting(db, "active_bill_id", str(bill.id))
+        _set_setting(db, scoped_key("active_bill_id", user_id), str(bill.id))
         db.commit()
         db.refresh(bill)
         return bill
@@ -160,6 +187,44 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
             return {"bill": bill, "effects": effects, "speech": speech, "action": action}
         speech = t("share")
         effects.append({"type": "share", "speech": speech})
+        return {"bill": bill, "effects": effects, "speech": speech, "action": action}
+
+    if action == "discount":
+        try:
+            kind, value = normalize_discount(
+                (parsed.get("discount") or {}).get("kind", ""),
+                (parsed.get("discount") or {}).get("value", "0"),
+            )
+        except ValueError as exc:
+            speech = str(exc)
+            effects.append({"type": "discount_error", "speech": speech})
+            return {"bill": bill, "effects": effects, "speech": speech, "action": action}
+        bill.discount_kind = kind
+        bill.discount_value = value
+        db.flush()
+        if kind == "percent":
+            speech = t("discount_percent", n=value)
+        elif kind == "flat":
+            speech = t("discount_flat", n=value)
+        else:
+            speech = t("discount_cleared")
+        effects.append({"type": "discount", "speech": speech, "kind": kind, "value": value})
+        return {"bill": bill, "effects": effects, "speech": speech, "action": action}
+
+    if action == "customer":
+        try:
+            apply_customer(bill, parsed.get("customer") or {})
+        except ValueError as exc:
+            speech = str(exc)
+            effects.append({"type": "customer_error", "speech": speech})
+            return {"bill": bill, "effects": effects, "speech": speech, "action": action}
+        db.flush()
+        if parsed.get("state_invalid"):
+            speech = t("bad_state")
+            effects.append({"type": "customer_error", "speech": speech})
+            return {"bill": bill, "effects": effects, "speech": speech, "action": action}
+        speech = t("customer_saved")
+        effects.append({"type": "customer", "speech": speech})
         return {"bill": bill, "effects": effects, "speech": speech, "action": action}
 
     if action == "clear":
@@ -407,17 +472,47 @@ def _speech(action: str, effects: list[dict], bill: Bill) -> str:
     return " ".join(parts)
 
 
+def shop_state(bill: Bill) -> str:
+    from sqlalchemy.orm import object_session
+
+    session = object_session(bill)
+    if session is None:
+        return ""
+    row = session.get(Setting, scoped_key("shop_state", bill.user_id))
+    return (row.value or "") if row else ""
+
+
+def resolved_tax_split(bill: Bill) -> str:
+    choice = (getattr(bill, "tax_split", None) or "auto").strip()
+    if choice in {"cgst_sgst", "igst"}:
+        return choice
+    shop = shop_state(bill)
+    customer = bill.customer_state or ""
+    if shop and customer and shop != customer:
+        return "igst"
+    return "cgst_sgst"
+
+
 def _totals(bill: Bill) -> dict:
     rows = [
         {
+            "id": line.id,
             "qty": D(line.qty),
             "unit_price": D(line.unit_price),
             "gst_rate": D(line.gst_rate),
+            "discount_kind": getattr(line, "discount_kind", "") or "",
+            "discount_value": getattr(line, "discount_value", "") or "0",
         }
         for line in bill.lines
         if line.unit_price
     ]
-    return price_bill(rows)
+    return price_bill(
+        rows,
+        discount_kind=getattr(bill, "discount_kind", "") or "",
+        discount_value=getattr(bill, "discount_value", "") or "0",
+        gst_mode=getattr(bill, "gst_mode", "") or "inclusive",
+        tax_split=resolved_tax_split(bill),
+    )
 
 
 def upi_uri(bill: Bill, payable: Decimal) -> str | None:
@@ -451,19 +546,35 @@ def _clock(when: datetime) -> str:
 def whatsapp_text(bill: Bill, totals: dict) -> str:
     when = _clock(datetime.fromisoformat(bill.created_at))
     lines = [f"Bill Bolo", f"Bill #{bill.id} · {when}", ""]
+    priced = {row.get("id"): row for row in totals["lines"]}
+    customer = customer_dict(bill)
+    if customer["name"]:
+        lines.append(customer["name"])
+    if customer["phone"]:
+        lines.append(customer["phone"])
+    if customer["gstin"]:
+        lines.append(f"GSTIN {customer['gstin']}")
+    if customer["state"]:
+        lines.append(customer["state"])
+    if any(customer.values()):
+        lines.append("")
     for line in bill.lines:
         if not line.unit_price:
             continue
         lines.append(line.name)
-        lines.append(
-            f"{line.qty} {line.unit} × ₹{line.unit_price} = ₹{money_str(D(line.qty) * D(line.unit_price))}"
-        )
+        amount = priced.get(line.id)
+        shown = money_str(amount["gross"]) if amount else money_str(D(line.qty) * D(line.unit_price))
+        lines.append(f"{line.qty} {line.unit} × ₹{line.unit_price} = ₹{shown}")
     lines.append("")
-    for row in totals["breakup"]:
-        rate = str(int(row["rate"]))
-        lines.append(
-            f"GST {rate}%  taxable ₹{money_str(row['taxable'])}  CGST ₹{money_str(row['cgst'])}  SGST ₹{money_str(row['sgst'])}"
-        )
+    lines.append(f"Subtotal ₹{money_str(totals['subtotal'])}")
+    if totals["discount_total"]:
+        lines.append(f"Discount ₹{money_str(totals['discount_total'])}")
+    lines.append(f"Taxable ₹{money_str(totals['taxable_total'])}")
+    if totals["tax_split"] == "igst":
+        lines.append(f"IGST ₹{money_str(totals['igst_total'])}")
+    else:
+        lines.append(f"CGST ₹{money_str(totals['cgst_total'])}")
+        lines.append(f"SGST ₹{money_str(totals['sgst_total'])}")
     lines.append(f"Round off ₹{money_str(totals['round_off'])}")
     lines.append(f"{t('total_label')} ₹{int(totals['payable'])}")
     vpa = upi_vpa()
@@ -478,18 +589,21 @@ def whatsapp_url(text: str) -> str:
 
 def serialize_bill(bill: Bill) -> dict:
     totals = _totals(bill)
+    priced = {row.get("id"): row for row in totals["lines"]}
     missing = [line for line in bill.lines if not line.unit_price]
     ready = not missing
     text = whatsapp_text(bill, totals)
     uri = upi_uri(bill, totals["payable"]) if ready else None
     created = datetime.fromisoformat(bill.created_at)
     hour = created.strftime("%I").lstrip("0") or "12"
+    applied = totals["tax_split"]
     return {
         "id": bill.id,
         "created_at": bill.created_at,
         "day_label": f"{created.day} {created.strftime('%b %Y')}",
         "time_label": f"{hour}:{created.strftime('%M %p')}",
         "status": bill.status,
+        "customer": customer_dict(bill),
         "lines": [
             {
                 "id": line.id,
@@ -502,13 +616,24 @@ def serialize_bill(bill: Bill) -> dict:
                 "gst_rate": line.gst_rate,
                 "heard": line.heard,
                 "needs_rate": not line.unit_price,
-                "gross": money_str(D(line.qty) * D(line.unit_price)) if line.unit_price else None,
+                "discount_kind": getattr(line, "discount_kind", "") or "",
+                "discount_value": getattr(line, "discount_value", "") or "0",
+                "gross": money_str(priced[line.id]["gross"]) if line.id in priced else None,
             }
             for line in bill.lines
         ],
+        "subtotal": money_str(totals["subtotal"]),
+        "discount_total": money_str(totals["discount_total"]),
+        "discount_kind": getattr(bill, "discount_kind", "") or "",
+        "discount_value": getattr(bill, "discount_value", "") or "0",
+        "gst_mode": getattr(bill, "gst_mode", "") or "inclusive",
+        "tax_split": getattr(bill, "tax_split", "") or "auto",
+        "tax_split_applied": applied,
+        "shop_state": shop_state(bill),
         "taxable_total": money_str(totals["taxable_total"]),
         "cgst_total": money_str(totals["cgst_total"]),
         "sgst_total": money_str(totals["sgst_total"]),
+        "igst_total": money_str(totals["igst_total"]),
         "gross_total": money_str(totals["gross_total"]),
         "round_off": money_str(totals["round_off"]),
         "payable": money_str(totals["payable"]),
@@ -519,6 +644,7 @@ def serialize_bill(bill: Bill) -> dict:
                 "taxable": money_str(row["taxable"]),
                 "cgst": money_str(row["cgst"]),
                 "sgst": money_str(row["sgst"]),
+                "igst": money_str(row["igst"]),
                 "gross": money_str(row["gross"]),
             }
             for row in totals["breakup"]
@@ -548,6 +674,7 @@ def summarize_bill(bill: Bill, active_id: int | None) -> dict:
         "is_active": bill.id == active_id,
         "item_count": len(bill.lines),
         "names": names,
+        "customer_name": bill.customer_name or "",
         "payable": money_str(totals["payable"]),
         "payable_rupees": int(totals["payable"]),
     }
@@ -565,7 +692,12 @@ def parsed_for_json(parsed: dict) -> dict:
                 "heard": entry.get("heard"),
             }
         )
-    return {"action": parsed.get("action"), "items": items}
+    out = {"action": parsed.get("action"), "items": items}
+    if parsed.get("customer"):
+        out["customer"] = parsed["customer"]
+    if parsed.get("discount"):
+        out["discount"] = parsed["discount"]
+    return out
 
 
 def slugify(name: str, db: Session) -> str:
@@ -615,6 +747,65 @@ def create_catalogue_item(
     return item
 
 
+def normalize_discount(kind: str, value: str | None) -> tuple[str, str]:
+    kind = (kind or "").strip().lower()
+    if kind in {"", "none"}:
+        return "", "0"
+    if kind not in {"percent", "flat"}:
+        raise ValueError(t("bad_discount"))
+    try:
+        amount = D(value if value not in (None, "") else "0")
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(t("bad_discount")) from exc
+    if amount < 0 or (kind == "percent" and amount > 100):
+        raise ValueError(t("bad_discount"))
+    if kind == "flat":
+        return "flat", money_str(amount)
+    text = format(amount, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "percent", text or "0"
+
+
+def set_adjustments(
+    db: Session,
+    bill: Bill,
+    *,
+    discount_kind: str | None = None,
+    discount_value: str | None = None,
+    gst_mode: str | None = None,
+    tax_split: str | None = None,
+    shop_state_name: str | None = None,
+) -> None:
+    from app.states import match_state
+
+    if discount_kind is not None or discount_value is not None:
+        kind, value = normalize_discount(
+            discount_kind if discount_kind is not None else bill.discount_kind,
+            discount_value if discount_value is not None else bill.discount_value,
+        )
+        bill.discount_kind = kind
+        bill.discount_value = value
+    if gst_mode is not None:
+        mode = gst_mode.strip().lower()
+        if mode not in {"inclusive", "exclusive"}:
+            raise ValueError(t("bad_gst_mode"))
+        bill.gst_mode = mode
+    if tax_split is not None:
+        choice = tax_split.strip().lower()
+        if choice not in {"auto", "cgst_sgst", "igst"}:
+            raise ValueError(t("bad_tax_split"))
+        bill.tax_split = choice
+    if shop_state_name is not None:
+        raw = shop_state_name.strip()
+        if raw:
+            matched = match_state(raw)
+            if matched is None:
+                raise ValueError(t("bad_state"))
+            raw = matched
+        _set_setting(db, scoped_key("shop_state", acting_user_id(db)), raw)
+
+
 def set_line_rate(
     db: Session,
     bill: Bill,
@@ -624,6 +815,8 @@ def set_line_rate(
     gst_rate: str | None,
     qty: str | None,
     save_to_catalogue: bool,
+    discount_kind: str | None = None,
+    discount_value: str | None = None,
 ) -> BillLine:
     if unit_price is not None:
         line.unit_price = money_str(D(unit_price)) if str(unit_price).strip() else ""
@@ -631,6 +824,13 @@ def set_line_rate(
         line.gst_rate = str(int(D(gst_rate)))
     if qty is not None:
         line.qty = qty_str(D(qty))
+    if discount_kind is not None or discount_value is not None:
+        kind, value = normalize_discount(
+            discount_kind if discount_kind is not None else line.discount_kind,
+            discount_value if discount_value is not None else line.discount_value,
+        )
+        line.discount_kind = kind
+        line.discount_value = value
     if save_to_catalogue and line.item_id is None and line.unit_price:
         name = line.name
         item = create_catalogue_item(

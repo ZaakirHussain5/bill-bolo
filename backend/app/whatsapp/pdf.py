@@ -100,13 +100,30 @@ def build_pdf(
     unpriced: list[str],
     lang: str,
     shape: bool = True,
+    business_name: str = "",
+    customer: dict | None = None,
+    layout: dict | None = None,
 ) -> bytes:
+    from app.whatsapp.copy import customer_rows
+
     lab = labels(lang)
+    shop = layout or {}
     pdf = _BillPDF(shape)
     pdf.set_text_color(*NAVY)
-    pdf.row(lab["brand"], "", 22, 10)
+    pdf.row((business_name or shop.get("businessName") or "").strip() or lab["brand"], "", 22, 10)
     pdf.set_text_color(*MUTED)
+    extras: list[str] = []
+    if shop.get("showAddress", True) and (shop.get("address") or "").strip():
+        extras.append(shop["address"].strip())
+    if shop.get("showPhone", True) and (shop.get("phone") or "").strip():
+        extras.append(shop["phone"].strip())
+    if shop.get("showGstin", True) and (shop.get("gstin") or "").strip():
+        extras.append(f"GSTIN {shop['gstin'].strip()}")
+    for extra in extras:
+        pdf.row(extra, "", 10, 5)
     pdf.row(f"{lab['bill']} #{number}  ·  {format_when(created_at)}", "", 11, 6)
+    for line in customer_rows(customer):
+        pdf.row(line, "", 11, 5.5)
     pdf.rule()
 
     for line in detailed:
@@ -119,16 +136,24 @@ def build_pdf(
 
     pdf.rule()
     pdf.set_text_color(*NAVY)
+    igst = totals.get("tax_split") == "igst"
+    if D(totals.get("discount_total") or 0) != 0:
+        pdf.row("Discount", rupee(totals["discount_total"]), 12, 7)
     for bucket in totals["breakup"]:
         rate = str(int(bucket["rate"]))
-        tax = bucket["cgst"] + bucket["sgst"]
-        pdf.row(f"{lab['gst']} {rate}%", rupee(tax), 12, 7)
-        pdf.set_text_color(*MUTED)
-        detail = (
-            f"{lab['taxable']} {rupee(bucket['taxable'])}"
-            f"    CGST {rupee(bucket['cgst'])}    SGST {rupee(bucket['sgst'])}"
-        )
-        pdf.row(detail, "", 10, 5.5)
+        if igst:
+            pdf.row(f"{lab['gst']} {rate}%", rupee(bucket["igst"]), 12, 7)
+            pdf.set_text_color(*MUTED)
+            pdf.row(f"{lab['taxable']} {rupee(bucket['taxable'])}    IGST {rupee(bucket['igst'])}", "", 10, 5.5)
+        else:
+            tax = bucket["cgst"] + bucket["sgst"]
+            pdf.row(f"{lab['gst']} {rate}%", rupee(tax), 12, 7)
+            pdf.set_text_color(*MUTED)
+            detail = (
+                f"{lab['taxable']} {rupee(bucket['taxable'])}"
+                f"    CGST {rupee(bucket['cgst'])}    SGST {rupee(bucket['sgst'])}"
+            )
+            pdf.row(detail, "", 10, 5.5)
         pdf.set_text_color(*NAVY)
         pdf.ln(1)
 
@@ -152,5 +177,8 @@ def build_pdf(
     pdf.ln(4)
     if vpa:
         pdf.row(f"{lab['upi']}: {vpa}", "", 11, 6)
+    custom_footer = (shop.get("footer") or "").strip()
+    if shop.get("showFooter", True) and custom_footer and custom_footer != "Thank you, visit again":
+        pdf.row(custom_footer, "", 11, 6)
     pdf.row(lab["footer"], "", 11, 6)
     return bytes(pdf.output())

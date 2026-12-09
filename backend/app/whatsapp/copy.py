@@ -154,6 +154,20 @@ def qty_label(line: dict, lang: str) -> str:
     return str(qty)
 
 
+def customer_rows(customer: dict | None) -> list[str]:
+    buyer = customer or {}
+    rows: list[str] = []
+    if buyer.get("name"):
+        rows.append(str(buyer["name"]))
+    if buyer.get("phone"):
+        rows.append(str(buyer["phone"]))
+    if buyer.get("gstin"):
+        rows.append(f"GSTIN {buyer['gstin']}")
+    if buyer.get("state"):
+        rows.append(str(buyer["state"]))
+    return rows
+
+
 def summary_text(
     *,
     number: int,
@@ -162,20 +176,36 @@ def summary_text(
     totals: dict,
     unpriced: list[str],
     lang: str,
+    business_name: str = "",
+    customer: dict | None = None,
 ) -> str:
     lab = labels(lang)
-    rows = [lab["brand"], f"{lab['bill']} #{number} · {when}", ""]
+    title = business_name.strip() or lab["brand"]
+    rows = [title, f"{lab['bill']} #{number} · {when}"]
+    who = customer_rows(customer)
+    if who:
+        rows.append("")
+        rows.extend(who)
+    rows.append("")
     for line in detailed:
         rows.append(line_title(line, lang))
         rows.append(f"{qty_label(line, lang)} × {rupee(line['unit_price'])} = {rupee(line['gross'])}")
     rows.append("")
+    if D(totals.get("discount_total") or 0) != 0:
+        rows.append(f"Discount {rupee(totals['discount_total'])}")
+    igst = totals.get("tax_split") == "igst"
     for bucket in totals["breakup"]:
         rate = str(int(bucket["rate"]))
-        tax = bucket["cgst"] + bucket["sgst"]
-        rows.append(
-            f"{lab['gst']} {rate}%  {lab['taxable']} {rupee(bucket['taxable'])}"
-            f"  CGST {rupee(bucket['cgst'])}  SGST {rupee(bucket['sgst'])}  ({rupee(tax)})"
-        )
+        if igst:
+            rows.append(
+                f"{lab['gst']} {rate}%  {lab['taxable']} {rupee(bucket['taxable'])}  IGST {rupee(bucket['igst'])}"
+            )
+        else:
+            tax = bucket["cgst"] + bucket["sgst"]
+            rows.append(
+                f"{lab['gst']} {rate}%  {lab['taxable']} {rupee(bucket['taxable'])}"
+                f"  CGST {rupee(bucket['cgst'])}  SGST {rupee(bucket['sgst'])}  ({rupee(tax)})"
+            )
     if D(totals["round_off"]) != 0:
         rows.append(f"{lab['round']} {rupee(totals['round_off'])}")
     rows.append(f"{lab['total']} {rupee(totals['payable'])}")

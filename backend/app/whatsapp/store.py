@@ -1,10 +1,9 @@
 """Conversation state per phone number.
 
-Postgres when ``DATABASE_URL`` is set (no service is provisioned here; we only
-connect if the variable already points at one). Otherwise a small SQLite file
-next to the catalogue database. ``WHATSAPP_STATE=memory`` keeps it in the
-process. On Vercel the SQLite file lives under ``/tmp`` and disappears on a
-cold start, and it is not shared across instances.
+Rows live in the same database as the catalogue: Postgres when ``DATABASE_URL``
+is set (``app.db.database_url``), otherwise that SQLite file. ``WHATSAPP_STATE=memory``
+keeps chats in the process. On Vercel, without ``DATABASE_URL``, the file is
+under ``/tmp`` and does not survive a cold start. Nothing here provisions a database.
 """
 
 from __future__ import annotations
@@ -12,17 +11,16 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import os
 import threading
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from sqlalchemy import String, Text, create_engine
+from sqlalchemy import String, Text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from app.billing import now_iso
-from app.whatsapp.config import env, sqlite_path, state_mode
+from app.whatsapp.config import env
 
 log = logging.getLogger("billbolo.whatsapp")
 
@@ -33,16 +31,6 @@ _STALE_AFTER = timedelta(seconds=90)
 
 def canon_phone(value: str) -> str:
     return "".join(ch for ch in value if ch.isdigit())
-
-
-def normalize_db_url(url: str) -> str:
-    """SQLAlchemy URL. Accepts the ``postgres://`` form some hosts emit."""
-    if url.startswith("postgres://"):
-        url = "postgresql://" + url[len("postgres://") :]
-    scheme, _, rest = url.partition("://")
-    if scheme == "postgresql":
-        return "postgresql+psycopg://" + rest
-    return url
 
 
 class Store(Protocol):
@@ -145,18 +133,19 @@ class MemoryStore:
 
 
 class SqlStore:
-    def __init__(self, url: str, backend_name: str) -> None:
-        kwargs: dict = {"pool_pre_ping": True}
-        if url.startswith("sqlite"):
-            kwargs["connect_args"] = {"check_same_thread": False}
-        self.engine = create_engine(url, **kwargs)
-        self._session = sessionmaker(bind=self.engine, expire_on_commit=False)
-        WaBase.metadata.create_all(self.engine)
-        self._backend = backend_name
+    """WhatsApp tables on the app's engine. Does not open a second database."""
+
+    def __init__(self, engine) -> None:
+        self.engine = engine
+        self._session = sessionmaker(bind=engine, expire_on_commit=False)
+        WaBase.metadata.create_all(engine)
         self._lock = threading.Lock()
 
     def backend(self) -> str:
-        return self._backend
+        url = str(self.engine.url)
+        if url.startswith("sqlite"):
+            return "sqlite"
+        return "postgres"
 
     def get_conv(self, phone: str) -> dict | None:
         phone = canon_phone(phone)
@@ -230,18 +219,19 @@ class SqlStore:
 
 
 def open_store() -> Store:
-    mode = state_mode()
-    if mode == "postgres":
-        url = normalize_db_url(env("DATABASE_URL"))
-        return SqlStore(url, "postgres")
-    if mode == "memory":
+    if env("WHATSAPP_STATE").lower() == "memory":
         return MemoryStore()
-    path = sqlite_path()
+    from app.db import engine, init_db
+
+    if engine is None:
+        init_db()
+    from app.db import engine as current
+
+    if current is None:
+        log.warning("App database is not ready; WhatsApp chats will stay in memory")
+        return MemoryStore()
     try:
-        parent = os.path.dirname(path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        return SqlStore(f"sqlite:///{path}", "sqlite")
+        return SqlStore(current)
     except Exception:
-        log.warning("WhatsApp SQLite store is not writable; using memory (not durable)")
+        log.warning("WhatsApp tables could not be created; using memory (not durable)")
         return MemoryStore()

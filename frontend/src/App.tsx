@@ -3,11 +3,23 @@ import { api, setApiLang } from "./api";
 import { Billing } from "./Billing";
 import { Catalogue } from "./Catalogue";
 import { History } from "./History";
+import { LayoutEditor } from "./LayoutEditor";
 import { Receipt } from "./Receipt";
-import { BillIcon, ClockIcon, MicIcon, ShelfIcon } from "./icons";
+import { BillIcon, ClockIcon, LayoutIcon, MicIcon, ShelfIcon } from "./icons";
+import { LAYOUT_KEY, layoutFrom, paperClass, readLayout, writeLayout, type LayoutSettings } from "./layout";
 import { LANGS, LangContext, STRINGS, isLang, storeLang, storedLang, useLang, type Lang } from "./i18n";
+import { BOOT_OFFLINE_KEY, readDraft } from "./offline";
 import { rupee } from "./speech";
 import type { AppConfig, Bill, Effect, Screen } from "./types";
+
+const offlineConfig: AppConfig = {
+  stt_provider: "browser",
+  llm_provider: "rules",
+  upi_vpa: "",
+  upi_payee: "Bill Bolo",
+  language: "en",
+  languages: ["en", "hinglish", "hi"],
+};
 
 const initialLang = storedLang();
 setApiLang(initialLang ?? "");
@@ -17,6 +29,7 @@ export function App() {
   const t = STRINGS[lang];
   const langValue = useMemo(() => ({ lang, t }), [lang, t]);
   const [screen, setScreen] = useState<Screen>("billing");
+  const [layout, setLayout] = useState(readLayout);
   const [bill, setBill] = useState<Bill | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [pending, setPending] = useState<Effect | null>(null);
@@ -26,6 +39,11 @@ export function App() {
   useEffect(() => {
     void Promise.all([api.bill(), api.config()])
       .then(([nextBill, nextConfig]) => {
+        try {
+          sessionStorage.removeItem(BOOT_OFFLINE_KEY);
+        } catch {
+          /* private mode */
+        }
         setConfig(nextConfig);
         if (!initialLang && isLang(nextConfig.language) && nextConfig.language !== "en") {
           setApiLang(nextConfig.language);
@@ -35,7 +53,20 @@ export function App() {
           setBill(nextBill);
         }
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : STRINGS[lang].appFailed));
+      .catch((err: unknown) => {
+        const saved = readDraft();
+        if (saved) {
+          try {
+            sessionStorage.setItem(BOOT_OFFLINE_KEY, "1");
+          } catch {
+            /* private mode */
+          }
+          setBill(saved);
+          setConfig(offlineConfig);
+          return;
+        }
+        setError(err instanceof Error ? err.message : STRINGS[lang].appFailed);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -55,6 +86,24 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = lang === "en" ? "en-IN" : lang === "hi" ? "hi" : "hi-Latn";
   }, [lang]);
+
+  useEffect(() => {
+    let hasLocal = false;
+    try {
+      hasLocal = localStorage.getItem(LAYOUT_KEY) !== null;
+    } catch {
+      hasLocal = false;
+    }
+    if (hasLocal) return;
+    void api
+      .layout()
+      .then((remote) => {
+        const next = layoutFrom(remote);
+        setLayout(next);
+        writeLayout(next);
+      })
+      .catch(() => undefined);
+  }, []);
 
   const onError = useCallback((message: string) => setError(message), []);
 
@@ -80,6 +129,7 @@ export function App() {
     { id: "billing", label: t.tabBilling, sub: t.tabBillingSub, icon: <BillIcon /> },
     { id: "catalogue", label: t.tabCatalogue, sub: t.tabCatalogueSub, icon: <ShelfIcon /> },
     { id: "history", label: t.tabHistory, sub: t.tabHistorySub, icon: <ClockIcon /> },
+    { id: "layout", label: t.tabLayout, sub: t.tabLayoutSub, icon: <LayoutIcon /> },
   ];
 
   return (
@@ -91,7 +141,9 @@ export function App() {
             <MicIcon />
           </div>
           <div className="min-w-0 flex-1 md:flex-none">
-            <h1 className="text-[17px] font-semibold leading-none tracking-tight md:text-[20px]">Bill Bolo</h1>
+            <h1 className="text-[17px] font-semibold leading-none tracking-tight md:text-[20px]">
+              <a href="/">Bill Bolo</a>
+            </h1>
             <p className="mt-1 truncate text-[12px] text-ink-soft md:hidden lg:block">{t.tagline}</p>
           </div>
           <nav className="hidden flex-1 justify-center md:flex" aria-label="Sections">
@@ -131,6 +183,17 @@ export function App() {
               </button>
             </div>
           ) : null}
+          <button
+            type="button"
+            onClick={() => {
+              void api.logout().finally(() => {
+                window.location.href = "/app";
+              });
+            }}
+            className="h-11 shrink-0 rounded-full px-3 text-[14px] font-semibold text-ink-soft"
+          >
+            {t.signOut}
+          </button>
         </header>
         <div className="px-4 pb-2 md:mx-auto md:flex md:w-full md:max-w-[1280px] md:justify-end md:px-6 lg:hidden">
           <div className="md:w-[340px]">
@@ -166,7 +229,7 @@ export function App() {
             />
           ) : screen === "catalogue" ? (
             <Catalogue onError={onError} />
-          ) : (
+          ) : screen === "history" ? (
             <History
               onOpen={(next) => {
                 setBill(next);
@@ -176,20 +239,22 @@ export function App() {
               onShare={openShare}
               onError={onError}
             />
+          ) : (
+            <LayoutEditor layout={layout} bill={bill} onChange={setLayout} />
           )}
         </main>
 
-        <nav className="grid grid-cols-3 border-t border-ink/10 bg-cream pb-[max(8px,env(safe-area-inset-bottom))] pt-1 md:hidden">
+        <nav className="grid grid-cols-4 border-t border-ink/10 bg-cream pb-[max(8px,env(safe-area-inset-bottom))] pt-1 md:hidden">
           {tabs.map((tab) => (
             <Tab key={tab.id} id={tab.id} label={tab.label} hi={tab.sub} active={screen === tab.id} onClick={() => setScreen(tab.id)} icon={tab.icon} />
           ))}
         </nav>
       </div>
 
-      {share ? <ShareSheet bill={share} onClose={() => setShare(null)} /> : null}
+      {share ? <ShareSheet bill={share} layout={layout} onClose={() => setShare(null)} /> : null}
       {bill && bill.lines.length > 0 ? (
-        <div className="print-sheet">
-          <Receipt bill={bill} />
+        <div className={`print-sheet ${paperClass(layout.paper)}`}>
+          <Receipt bill={bill} layout={layout} />
         </div>
       ) : null}
     </div>
@@ -261,7 +326,7 @@ function Tab({
   );
 }
 
-function ShareSheet({ bill, onClose }: { bill: Bill; onClose: () => void }) {
+function ShareSheet({ bill, layout, onClose }: { bill: Bill; layout: LayoutSettings; onClose: () => void }) {
   const { t } = useLang();
   return (
     <div className="no-print fixed inset-0 z-40 flex items-end justify-center bg-ink/40 md:items-center md:p-6" data-testid="share-sheet">
@@ -274,7 +339,7 @@ function ShareSheet({ bill, onClose }: { bill: Bill; onClose: () => void }) {
         </div>
         <div className="md:grid md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] md:gap-4">
         <div className="rounded-[24px] bg-white p-4 shadow-paper">
-          <Receipt bill={bill} />
+          <Receipt bill={bill} layout={layout} />
         </div>
         <div>
         <div className="mt-3 grid grid-cols-2 gap-2 md:mt-0">

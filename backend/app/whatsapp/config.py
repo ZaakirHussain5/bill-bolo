@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
-from app.config import app_language, database_path, env
+from app.config import app_language, env
 from app.i18n import normalize_lang
 
 
@@ -49,25 +47,6 @@ def process_inline() -> bool:
     in a FastAPI background task (Vercel keeps that task alive up to maxDuration).
     """
     return env("WHATSAPP_SYNC") == "1"
-
-
-def state_mode() -> str:
-    """postgres if DATABASE_URL is set, else sqlite, unless WHATSAPP_STATE=memory."""
-    if env("DATABASE_URL"):
-        return "postgres"
-    if env("WHATSAPP_STATE").lower() == "memory":
-        return "memory"
-    return "sqlite"
-
-
-def sqlite_path() -> str:
-    explicit = env("WHATSAPP_DB_PATH")
-    if explicit:
-        return explicit
-    parent = Path(database_path()).parent
-    if str(parent) not in {"", "."}:
-        return str(parent / "whatsapp.db")
-    return "data/whatsapp.db"
 
 
 def configured() -> bool:
