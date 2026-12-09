@@ -6,8 +6,18 @@ import { History } from "./History";
 import { Receipt } from "./Receipt";
 import { BillIcon, ClockIcon, MicIcon, ShelfIcon } from "./icons";
 import { LANGS, LangContext, STRINGS, isLang, storeLang, storedLang, useLang, type Lang } from "./i18n";
+import { BOOT_OFFLINE_KEY, readDraft } from "./offline";
 import { rupee } from "./speech";
 import type { AppConfig, Bill, Effect, Screen } from "./types";
+
+const offlineConfig: AppConfig = {
+  stt_provider: "browser",
+  llm_provider: "rules",
+  upi_vpa: "",
+  upi_payee: "Bill Bolo",
+  language: "en",
+  languages: ["en", "hinglish", "hi"],
+};
 
 const initialLang = storedLang();
 setApiLang(initialLang ?? "");
@@ -26,6 +36,11 @@ export function App() {
   useEffect(() => {
     void Promise.all([api.bill(), api.config()])
       .then(([nextBill, nextConfig]) => {
+        try {
+          sessionStorage.removeItem(BOOT_OFFLINE_KEY);
+        } catch {
+          /* private mode */
+        }
         setConfig(nextConfig);
         if (!initialLang && isLang(nextConfig.language) && nextConfig.language !== "en") {
           setApiLang(nextConfig.language);
@@ -35,7 +50,20 @@ export function App() {
           setBill(nextBill);
         }
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : STRINGS[lang].appFailed));
+      .catch((err: unknown) => {
+        const saved = readDraft();
+        if (saved) {
+          try {
+            sessionStorage.setItem(BOOT_OFFLINE_KEY, "1");
+          } catch {
+            /* private mode */
+          }
+          setBill(saved);
+          setConfig(offlineConfig);
+          return;
+        }
+        setError(err instanceof Error ? err.message : STRINGS[lang].appFailed);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

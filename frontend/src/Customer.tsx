@@ -10,10 +10,12 @@ export function CustomerSection({
   bill,
   onBill,
   onError,
+  persist,
 }: {
   bill: Bill;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
+  persist?: (next: Customer) => Promise<void>;
 }) {
   const { t } = useLang();
   const saved = bill.customer ?? empty;
@@ -33,7 +35,8 @@ export function CustomerSection({
   async function commit(next: Customer) {
     setSaving(true);
     try {
-      onBill(await api.setCustomer(next));
+      if (persist) await persist(next);
+      else onBill(await api.setCustomer(next));
     } catch (error) {
       onError(error instanceof Error ? error.message : t.saveFailed);
       setDraft(bill.customer ?? empty);

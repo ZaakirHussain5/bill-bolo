@@ -153,6 +153,19 @@ const en = {
   customerHint: "Saved on this bill, and printed on it.",
   customerVoiceHint: "Or say “customer name Ramesh”.",
   customerSaving: "Saving…",
+  micOff: "Microphone is off. Type or tap to add items.",
+  voiceFailed: "Voice didn't go through. Type or tap to add items.",
+  searchCatalogue: "Search catalogue",
+  didYouMean: "Did you mean?",
+  tryAgain: "Try again",
+  editText: "Edit text",
+  correctHeard: "Correct what was heard",
+  offlineSaved: "Offline, saved on device",
+  taxWhenOnline: "Tax breakdown updates when you are back online.",
+  decrease: "Decrease",
+  increase: "Increase",
+  editPrice: "Edit price",
+  delete: "Delete",
 };
 
 export type Strings = typeof en;
@@ -260,6 +273,19 @@ const hinglish: Strings = {
   customerHint: "Is bill par save hoga, print par bhi.",
   customerVoiceHint: "Ya boliye “customer name Ramesh”.",
   customerSaving: "Save ho raha hai…",
+  micOff: "Mic band hai. Likh ke ya tap karke item jodo.",
+  voiceFailed: "Awaaz nahi gayi. Likh ke ya tap karke item jodo.",
+  searchCatalogue: "Catalogue dhoondo",
+  didYouMean: "Kya yeh bola?",
+  tryAgain: "Phir se",
+  editText: "Text badlo",
+  correctHeard: "Jo suna, woh theek karo",
+  offlineSaved: "Offline, phone par save hai",
+  taxWhenOnline: "Tax ka hisaab online aate hi update hoga.",
+  decrease: "Kam karo",
+  increase: "Badhao",
+  editPrice: "Daam badlo",
+  delete: "Hatao",
 };
 
 const hi: Strings = {
@@ -377,6 +403,19 @@ const hi: Strings = {
   customerHint: "इस बिल पर सेव होगा, प्रिंट पर भी।",
   customerVoiceHint: "या बोलिए “customer name Ramesh”.",
   customerSaving: "सेव हो रहा है…",
+  micOff: "माइक बंद है। लिखकर या टैप करके सामान जोड़ें।",
+  voiceFailed: "आवाज़ नहीं गई। लिखकर या टैप करके सामान जोड़ें।",
+  searchCatalogue: "कैटलॉग खोजें",
+  didYouMean: "क्या यह कहा?",
+  tryAgain: "फिर से",
+  editText: "टेक्स्ट बदलें",
+  correctHeard: "जो सुनाई दिया, उसे सुधारें",
+  offlineSaved: "ऑफ़लाइन, फ़ोन पर सेव है",
+  taxWhenOnline: "टैक्स का हिसाब ऑनलाइन आते ही अपडेट होगा।",
+  decrease: "कम करें",
+  increase: "बढ़ाएँ",
+  editPrice: "दाम बदलें",
+  delete: "हटाएँ",
 };
 
 export const STRINGS: Record<Lang, Strings> = { en, hinglish, hi };

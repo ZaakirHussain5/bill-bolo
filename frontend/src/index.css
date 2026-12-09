@@ -103,6 +103,9 @@ html[lang="hi"] [class*="tracking-"] {
 }
 .bb-pop { display: inline-block; transform-origin: 20% 70%; animation: bb-pop 1.6s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
 
+.bb-swipe { transition: transform 0.18s ease; }
+
 @media (prefers-reduced-motion: reduce) {
   .bb-ripple, .bb-eq, .bb-row-in, .bb-pop, .bb-wave, .bb-dot, .animate-ping, .animate-pulse { animation: none !important; }
+  .bb-swipe { transition: none; }
 }
