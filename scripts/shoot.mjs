@@ -18,7 +18,7 @@ async function open(size) {
   const context = await browser.newContext({ viewport: sizes[size], deviceScaleFactor: 2 });
   const page = await context.newPage();
   await page.request.post(`${base}/api/bill/new`);
-  await page.goto(base, { waitUntil: "networkidle" });
+  await page.goto(`${base}/app`, { waitUntil: "networkidle" });
   await page.getByTestId("type-toggle").click();
   await page.getByTestId("utterance").waitFor();
   return { context, page };

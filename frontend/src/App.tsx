@@ -141,7 +141,9 @@ export function App() {
             <MicIcon />
           </div>
           <div className="min-w-0 flex-1 md:flex-none">
-            <h1 className="text-[17px] font-semibold leading-none tracking-tight md:text-[20px]">Bill Bolo</h1>
+            <h1 className="text-[17px] font-semibold leading-none tracking-tight md:text-[20px]">
+              <a href="/">Bill Bolo</a>
+            </h1>
             <p className="mt-1 truncate text-[12px] text-ink-soft md:hidden lg:block">{t.tagline}</p>
           </div>
           <nav className="hidden flex-1 justify-center md:flex" aria-label="Sections">

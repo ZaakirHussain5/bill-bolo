@@ -26,7 +26,7 @@ More: [tablet](docs/screenshots/billing-tablet.png) · [“Which one?” disambi
   - a quantity with no item (“two”) → “Which item do you want 2 of?” → answer “Maggi”
   - an ambiguous name (“one soap”) still shows the **Which one?** chips.
 
-**Live demo:** https://bill-bolo.vercel.app (Vercel; open in Chrome for the mic. Demo data resets on cold start.)
+**Live demo:** https://bill-bolo.vercel.app (Vercel; open in Chrome for the mic. Demo data resets on cold start.) The counter is at `/app`. `/` is a short explanation of the product. WhatsApp voice-note ordering is described there as coming soon; it is not built.
 
 ## Quickstart
 

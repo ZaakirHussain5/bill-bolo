@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -458,8 +459,20 @@ def create_app() -> FastAPI:
 
     directory = _static_path()
     if directory is not None:
-        app.mount("/", StaticFiles(directory=directory, html=True), name="static")
+        app.mount("/", SPAStaticFiles(directory=directory, html=True), name="static")
     return app
+
+
+class SPAStaticFiles(StaticFiles):
+    """Serve index.html for paths like /app so the client router can run."""
+
+    async def get_response(self, path: str, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404 or "." in path.rsplit("/", 1)[-1]:
+                raise
+            return await super().get_response("index.html", scope)
 
 
 def _static_path() -> Path | None:
