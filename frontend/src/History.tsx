@@ -42,7 +42,7 @@ export function History({
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 md:px-6 md:pb-6 lg:px-8" data-testid="history-list">
+    <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-28 md:px-6 lg:px-8" data-testid="history-list">
       {[...groups.entries()].map(([day, bills]) => (
         <section key={day} className="mb-4">
           <h2 className="mb-2 text-[12px] font-semibold uppercase tracking-[0.14em] text-ink-soft">{day}</h2>

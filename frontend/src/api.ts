@@ -1,5 +1,5 @@
 import type { LayoutSettings } from "./layout";
-import type { AppConfig, Bill, BillSummary, CatalogueItem, Customer, UtteranceResult } from "./types";
+import type { AppConfig, Bill, BillSummary, CatalogueItem, Customer, CustomerRecord, UtteranceResult } from "./types";
 
 let currentLang = "";
 
@@ -96,6 +96,7 @@ export const api = {
   saveItem: (body: Omit<CatalogueItem, "id" | "slug">, id?: number) =>
     send<CatalogueItem>(id ? `/api/catalogue/${id}` : "/api/catalogue", json(id ? "PUT" : "POST", body)),
   archiveItem: (id: number) => send<{ ok: boolean }>(`/api/catalogue/${id}`, { method: "DELETE" }),
+  customers: (q = "") => send<CustomerRecord[]>(`/api/customers${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`),
   history: () => send<BillSummary[]>("/api/bills"),
   billById: (id: number) => send<Bill>(`/api/bills/${id}`),
   reopen: (id: number) => send<Bill>(`/api/bills/${id}/reopen`, { method: "POST" }),
