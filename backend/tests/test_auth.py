@@ -20,7 +20,8 @@ def test_demo_sign_in_scopes_bills_and_plan_is_stored(client):
     assert demo.status_code == 200, demo.text
     assert demo.json()["demo"] is True
     assert demo.json()["plan"] == ""
-    assert client.get("/api/auth/me").json()["email"] == "demo@billbolo.local"
+    assert demo.json()["email"].startswith("demo+")
+    assert demo.json()["email"].endswith("@billbolo.local")
 
     mine = client.get("/api/bill")
     assert mine.json()["lines"] == []
@@ -37,6 +38,12 @@ def test_demo_sign_in_scopes_bills_and_plan_is_stored(client):
     restored = client.get("/api/bill")
     assert any(line["name"] == "Parle-G" for line in restored.json()["lines"])
     assert all(line["name"] != "Aashirvaad Atta" for line in restored.json()["lines"])
+
+    again = client.post("/api/auth/demo")
+    assert again.status_code == 200
+    assert again.json()["plan"] == ""
+    assert again.json()["id"] != demo.json()["id"]
+    assert again.json()["demo"] is True
 
 
 def test_google_button_stays_off_without_credentials(client):

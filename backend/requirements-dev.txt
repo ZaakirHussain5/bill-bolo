@@ -1,2 +1,4 @@
 -r requirements.txt
 pytest==8.3.4
+pypdfium2==5.15.2
+pillow==13.0.0

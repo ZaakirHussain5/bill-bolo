@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import secrets
 import time
 from contextvars import ContextVar
 from urllib.parse import urlencode
@@ -92,6 +93,10 @@ def cookie_from_scope(scope, name: str) -> str | None:
     return None
 
 
+def is_demo_email(email: str) -> bool:
+    return email == DEMO_EMAIL or (email.startswith("demo+") and email.endswith("@billbolo.local"))
+
+
 def user_public(user: User) -> dict:
     return {
         "id": user.id,
@@ -99,16 +104,22 @@ def user_public(user: User) -> dict:
         "name": user.name,
         "picture": user.picture or "",
         "plan": user.plan or "",
-        "demo": user.email == DEMO_EMAIL,
+        "demo": is_demo_email(user.email),
     }
 
 
-def get_or_create_demo(db: Session, now_iso: str) -> User:
-    user = db.scalar(select(User).where(User.email == DEMO_EMAIL))
-    if user is None:
-        user = User(email=DEMO_EMAIL, name="Demo shop", google_sub=None, picture="", plan="", created_at=now_iso)
-        db.add(user)
-        db.flush()
+def create_demo_user(db: Session, now_iso: str) -> User:
+    """A new shop for this sign-in. A shared demo user would keep the last plan and skip pricing."""
+    user = User(
+        email=f"demo+{secrets.token_hex(8)}@billbolo.local",
+        name="Demo shop",
+        google_sub=None,
+        picture="",
+        plan="",
+        created_at=now_iso,
+    )
+    db.add(user)
+    db.flush()
     return user
 
 

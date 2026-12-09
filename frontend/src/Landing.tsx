@@ -92,11 +92,11 @@ export function Landing() {
         </section>
 
         <section className="mx-auto max-w-6xl px-5 pb-16">
-          <div className="rounded-[32px] border border-dashed border-ink/20 bg-white/70 p-6 md:p-8">
-            <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-marigold">Coming soon</p>
-            <h2 className="mt-2 text-[26px] font-semibold tracking-tight">WhatsApp voice-note billing</h2>
-            <p className="mt-2 max-w-2xl text-[16px] leading-relaxed text-ink-soft">
-              A customer would send an order as a WhatsApp voice note, and the shop would get a bill back. That flow is not built yet. Today, sharing a finished bill opens WhatsApp with the text ready to send.
+          <div className="rounded-[32px] bg-ink p-6 text-cream md:p-8">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-marigold">On WhatsApp</p>
+            <h2 className="mt-2 text-[26px] font-semibold tracking-tight">Voice-note billing works</h2>
+            <p className="mt-2 max-w-2xl text-[16px] leading-relaxed text-cream/80">
+              Send a voice note to the Bill Bolo number. It is transcribed, priced with the shop catalogue and GST, and sent back as a message and a PDF. If a quantity or a price is missing, it asks once or twice, in English, Hinglish or Hindi. A customer or a discount is added when you say it.
             </p>
           </div>
         </section>
@@ -113,7 +113,15 @@ export function Landing() {
       </main>
 
       <footer className="border-t border-ink/10 px-5 py-6 text-center text-[13px] text-ink-soft">
-        Bill Bolo · voice billing for a shop counter
+        <p>Bill Bolo · voice billing for a shop counter</p>
+        <p className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+          <a className="underline" href="/privacy">
+            Privacy
+          </a>
+          <a className="underline" href="/terms">
+            Terms
+          </a>
+        </p>
       </footer>
     </div>
   );
