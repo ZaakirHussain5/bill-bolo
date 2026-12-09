@@ -385,6 +385,10 @@ def create_app() -> FastAPI:
             raise HTTPException(502, str(exc)) from exc
         return {"text": text, "provider": stt_provider()}
 
+    from app.whatsapp.routes import router as whatsapp_router
+
+    app.include_router(whatsapp_router)
+
     directory = _static_path()
     if directory is not None:
         app.mount("/", StaticFiles(directory=directory, html=True), name="static")

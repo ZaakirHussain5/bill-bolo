@@ -115,7 +115,99 @@ flowchart LR
 
 ## Deploying to Vercel
 
-The repo also deploys to Vercel as-is (this does not change `docker compose up`). `vercel.json` builds the Vite app from `frontend/` as static files and routes `/api/*` to `api/index.py`, which loads the same FastAPI app on Vercel's Python runtime. Root `requirements.txt` mirrors `backend/requirements.txt` for the function. No env vars are needed (browser speech-to-text, rule parser). On Vercel, SQLite lives in `/tmp` and is re-seeded on each cold start, so saved bills and catalogue edits are temporary; the first request after idle can take a few seconds.
+The repo also deploys to Vercel as-is (this does not change `docker compose up`). `vercel.json` builds the Vite app from `frontend/` as static files and routes `/api/*` to `api/index.py`, which loads the same FastAPI app on Vercel's Python runtime. Root `requirements.txt` mirrors `backend/requirements.txt` for the function. No env vars are needed (browser speech-to-text, rule parser). On Vercel, SQLite lives in `/tmp` and is re-seeded on each cold start, so saved bills and catalogue edits are temporary; the first request after idle can take a few seconds. The Python function's `maxDuration` is 60 seconds so a WhatsApp voice note can be transcribed after the webhook has already returned 200 (see below).
+
+## WhatsApp
+
+A shopkeeper sends a voice note to the Bill Bolo WhatsApp number. The bot transcribes it, prices a bill with the same parser and GST code as the app, asks at most two short follow-ups if a quantity or a price is missing, and replies with a text summary and a PDF. Customer name is optional and is not asked, so a complete order finishes in one turn. Replies use `WHATSAPP_LANGUAGE`, or `APP_LANGUAGE` when that is unset (`en`, `hinglish`, `hi`).
+
+```mermaid
+flowchart LR
+  shop[Shopkeeper]
+  meta[WhatsApp Cloud API]
+  hook["POST /api/whatsapp/webhook"]
+  stt[gpt-transcribe]
+  bill[Parser, catalogue, GST]
+  pdf[PDF]
+
+  shop -->|voice note or text| meta
+  meta -->|signed webhook| hook
+  hook -->|200, then background task| stt
+  stt --> bill
+  bill -->|missing qty or rate| shop
+  bill --> pdf
+  pdf -->|text, then PDF| shop
+```
+
+The webhook answers as soon as the signature checks out. Meta retries any non-200 for days and expects a fast acknowledgement, while Vercel freezes a Python function after the response unless the work is registered as a FastAPI background task. That task is the Python equivalent of `waitUntil`: it keeps running until it finishes or `maxDuration` (60s) is hit. The incoming message id is claimed before the task starts, so a retry during transcription does not bill twice. If the task fails, the id is marked failed and a later retry can run it again. `WHATSAPP_SYNC=1` does the work before returning, for a host that does not keep background tasks alive.
+
+Conversation state is per phone number, in `wa_conversations` / `wa_messages`. If `DATABASE_URL` is set, that store is Postgres (the URL is only used, never provisioned). Otherwise it is a SQLite file next to the catalogue database. `WHATSAPP_STATE=memory` keeps it in the process. On Vercel the SQLite file is under `/tmp`: it does not survive a cold start and it is not shared across instances.
+
+Voice notes arrive as Ogg Opus and are passed straight to the existing OpenAI `gpt-transcribe` path (`OPENAI_API_KEY`, never sent to the browser and never written to the repo). Other audio types are converted with ffmpeg when it is installed. The Vercel Python image does not include ffmpeg; WhatsApp voice notes do not need it. The Hindi PDF embeds Noto Sans and Noto Sans Devanagari (SIL Open Font License, `backend/app/whatsapp/fonts/OFL.txt`) and shapes Devanagari with HarfBuzz, so matras and conjuncts such as बिल and पक्का render as Hindi.
+
+Nothing here calls Meta unless `WHATSAPP_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID` are set. Try the whole path locally:
+
+```bash
+PYTHONPATH=backend python scripts/whatsapp_sim.py
+```
+
+That posts signed voice-note and text webhooks, stubs transcription, and prints the replies. `POST /api/whatsapp/simulate` does the same over HTTP when `WHATSAPP_SIMULATOR=1`. Leave that off in production.
+
+| Variable | Required | Default | What it does |
+| --- | --- | --- | --- |
+| `WHATSAPP_VERIFY_TOKEN` | for the live webhook | empty | The verify token you type in the Meta dashboard. `GET /api/whatsapp/webhook` echoes `hub.challenge` only when this matches. |
+| `WHATSAPP_APP_SECRET` | for the live webhook | empty | Meta app secret. `POST` bodies must carry `X-Hub-Signature-256` (HMAC-SHA256 of the raw body). |
+| `WHATSAPP_TOKEN` | to send replies | empty | Permanent system-user token. Sent only as `Authorization: Bearer`. |
+| `WHATSAPP_PHONE_NUMBER_ID` | to send replies | empty | Phone number ID from API setup, not the phone number itself. |
+| `WHATSAPP_GRAPH_VERSION` | optional | `v26.0` | Graph API version in the URL. |
+| `WHATSAPP_LANGUAGE` | optional | `APP_LANGUAGE` | Reply language: `en`, `hinglish`, or `hi`. |
+| `OPENAI_API_KEY` | for voice notes | empty | Existing server speech-to-text. Text messages still work without it. |
+| `DATABASE_URL` | optional | empty | Postgres for conversation state, if you already have one. |
+| `WHATSAPP_STATE` | optional | `sqlite` | `memory` to skip the file. Ignored when `DATABASE_URL` is set. |
+| `WHATSAPP_DB_PATH` | optional | next to the catalogue db | SQLite file for conversation state. |
+| `WHATSAPP_SIMULATOR` | optional | off | `1` enables `POST /api/whatsapp/simulate`. Do not set this on Vercel. |
+| `WHATSAPP_ALLOW_UNSIGNED` | optional | off | `1` accepts unsigned posts. Local debugging only. |
+| `WHATSAPP_SYNC` | optional | off | `1` finishes the bill before the webhook returns 200. |
+
+Callback URL, once this branch is on `main`: `https://bill-bolo.vercel.app/api/whatsapp/webhook`. This branch is not deployed.
+
+### Setup for the test number
+
+Meta's dashboard is the source of truth; these are the clicks as of their late-2026 docs.
+
+1. Go to [developers.facebook.com](https://developers.facebook.com), register as a developer if needed, and create an app. Choose **Connect with customers through WhatsApp** (the WhatsApp use case). Do not put "WhatsApp" in the app's display name.
+2. Open the app, start the WhatsApp use case, and create or select a WhatsApp Business Account. Meta assigns a **test business number**. You do not register your own SIM for the demo.
+3. In **API setup**, copy three values: the test number's **phone number ID** (a long numeric id, not the phone number), a **temporary access token** from Generate token, and from **App settings → Basic** the **app secret**. The temporary token expires in about 24 hours, sometimes sooner. For 13 Dec, create a system user in **Business settings → System users**, assign it the app (Manage app) and the WhatsApp account (full control), and generate a token with `business_management`, `whatsapp_business_messaging`, and `whatsapp_business_management`. That token is `WHATSAPP_TOKEN`.
+4. In API setup, **add your own WhatsApp number as a recipient** and enter the confirmation code WhatsApp sends you. A test number only delivers to numbers on this list, and the list holds **5 numbers**.
+5. Choose a long random string and put it in `WHATSAPP_VERIFY_TOKEN`. Under the WhatsApp use case, open **Configuration** (webhook). Set the callback URL to `https://bill-bolo.vercel.app/api/whatsapp/webhook` and the verify token to the same string. Meta sends a GET; the app must already be deployed with that env var or verification fails.
+6. Subscribe to the **`messages`** field. Status events can be ignored; the handler skips them.
+7. Set the env vars on the Vercel project (Production), not in the repo:
+
+```bash
+WHATSAPP_VERIFY_TOKEN=...
+WHATSAPP_APP_SECRET=...
+WHATSAPP_TOKEN=...
+WHATSAPP_PHONE_NUMBER_ID=...
+WHATSAPP_GRAPH_VERSION=v26.0
+WHATSAPP_LANGUAGE=hi
+OPENAI_API_KEY=...
+```
+
+`APP_LANGUAGE` is the fallback when `WHATSAPP_LANGUAGE` is empty. A new deployment picks up env changes on the next cold start. Do not set `WHATSAPP_SIMULATOR` or `WHATSAPP_ALLOW_UNSIGNED`.
+
+Send a voice note from the allow-listed phone to the test number, for example "दो किलो आटा, एक पारले-जी, तीन अमूल दूध". The reply is a text bill for ₹178.00 and a PDF. An unknown item ("एक किलो क्विनोआ") gets one rate question; answer `90` by text or another voice note.
+
+### Limits worth knowing before the demo
+
+- **24-hour window.** A free-form reply is only allowed within 24 hours of the shopkeeper's last message, and each new message resets the window. Outside it, Meta returns error 131047. This build does not send template messages, so the shopkeeper has to message first.
+- **Test-number recipients.** Only the numbers added and verified in API setup can text the bot or receive the PDF, and there are five slots. The chat shows that it came from a test number. The test number does not need a payment method.
+- **Token lifetime.** A token from "Generate access token" on the API setup page will die before or during the finale. Use the system-user token.
+- **Stay in development mode** for the test number. Live mode needs a display name, icon, and app review, and is not required to demo the test number.
+- **Throughput.** Cloud API allows roughly one message every six seconds to the same person. A text bill followed by a PDF is within that. From 1 October 2026, service replies past 1,000 a month on a business number are billed; a demo will not get there, and the test number needs no card.
+- **State on Vercel.** Without `DATABASE_URL`, an in-flight question can be forgotten if the instance goes cold between the voice note and the answer. For a single demo that is usually fine; answer promptly. Postgres is used only when `DATABASE_URL` is already set.
+- **The PDF goes back to the shopkeeper**, in the same chat. Forwarding it to a customer is a normal WhatsApp forward. The bill does not ask for the customer's name.
+
+![Hindi bill PDF from a voice note](docs/screenshots/whatsapp-bill-hi.png)
 
 ## Matching and disambiguation
 
@@ -218,4 +310,4 @@ Not in this build:
 - Inventory that decrements on each sale
 - Tamil, Bengali and Marathi
 - Wispr Flow’s API, if access is granted
-- WhatsApp voice-note ordering (planned, not built): a customer sends an order as a WhatsApp voice note; the shop forwards it to a Bill Bolo WhatsApp bot (WhatsApp Business Cloud API) that transcribes it and replies with a ready bill.
+- WhatsApp voice notes are built for the test number (`backend/app/whatsapp/`, see above). Not in this build: template messages outside the 24-hour window, and sending the PDF on to the customer's own number.
