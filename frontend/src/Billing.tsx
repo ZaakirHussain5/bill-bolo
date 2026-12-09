@@ -269,9 +269,9 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           : t.tapToTalk;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col md:grid md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:gap-5 md:px-6 md:pb-6 lg:gap-6 lg:px-8">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 md:grid md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:gap-5 md:px-6 md:pb-6 lg:gap-6 lg:px-8">
       {/* Bill: top on phones, right column on wide screens */}
-      <section className="order-1 flex min-h-0 flex-1 flex-col md:order-2 md:rounded-[32px] md:bg-white/60 md:p-2 md:shadow-paper">
+      <section className="order-1 flex min-h-0 flex-1 flex-col overflow-hidden md:order-2 md:overflow-visible md:rounded-[32px] md:bg-white/60 md:p-2 md:shadow-paper">
         <BillPanel
           bill={shown}
           offline={!draft.online}
@@ -290,7 +290,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       </section>
 
       {/* Voice: docked at the bottom on phones, left column on wide screens */}
-      <section className="order-2 shrink-0 md:order-1 md:flex md:min-h-0 md:flex-col md:overflow-y-auto">
+      <section className="order-2 shrink-0 pt-1 md:order-1 md:flex md:min-h-0 md:flex-col md:overflow-y-auto md:pt-0">
         <div className="space-y-2 px-4 pb-2 md:space-y-4 md:px-0 md:pb-0">
           {pending?.type === "ambiguous" ? (
             <div className="rounded-[24px] border border-marigold/60 bg-[#FFF8EC] p-3 md:p-4" data-testid="disambiguation">
@@ -555,7 +555,7 @@ function BillPanel({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3 md:px-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 md:px-2 md:pb-3">
         <CustomerSection bill={bill} onBill={onBill} onError={onError} persist={onCustomer} />
         <div className="rounded-[28px] bg-white px-4 py-4 shadow-paper md:px-5" data-testid="bill-lines">
           {count === 0 ? (
@@ -667,6 +667,18 @@ function BillLineRow({
 }) {
   const { t } = useLang();
   const [rate, setRate] = useState("");
+  const hold = useRef<number | null>(null);
+  const [discountOpen, setDiscountOpen] = useState(lineHasDiscount(line));
+  useEffect(() => {
+    if (lineHasDiscount(line)) setDiscountOpen(true);
+  }, [line.discount_kind, line.discount_value]);
+
+  function clearHold() {
+    if (hold.current !== null) {
+      window.clearTimeout(hold.current);
+      hold.current = null;
+    }
+  }
   const [gst, setGst] = useState(line.gst_rate || "5");
   const [save, setSave] = useState(true);
   const [touched, setTouched] = useState(false);
@@ -710,21 +722,31 @@ function BillLineRow({
       onPointerDown={(event) => {
         if ((event.target as HTMLElement).closest("button, input, select, label")) return;
         drag.current = { x: event.clientX, dx: 0 };
+        clearHold();
+        hold.current = window.setTimeout(() => setDiscountOpen(true), 450);
       }}
       onPointerMove={(event) => {
         if (!drag.current) return;
+        if (Math.abs(event.clientX - drag.current.x) > 8) clearHold();
         const dx = Math.min(0, event.clientX - drag.current.x);
         drag.current.dx = dx;
         setShift(Math.max(dx, -112));
       }}
       onPointerUp={() => {
+        clearHold();
         if (drag.current && drag.current.dx < -72) onRemove(line.id);
         drag.current = null;
         setShift(0);
       }}
       onPointerCancel={() => {
+        clearHold();
         drag.current = null;
         setShift(0);
+      }}
+      onContextMenu={(event) => {
+        if ((event.target as HTMLElement).closest("input, select")) return;
+        event.preventDefault();
+        setDiscountOpen(true);
       }}
     >
       <div
@@ -848,8 +870,17 @@ function BillLineRow({
                   {rupee(line.unit_price, true)}
                 </button>
               )}{" "}
-              · GST {line.gst_rate}%
-              <LineDiscount line={line} onLineDiscount={onLineDiscount} />
+              ·{" "}
+              <button
+                type="button"
+                className="underline decoration-ink/20 decoration-dotted underline-offset-2"
+                aria-expanded={discountOpen}
+                aria-label={t.lineDiscount}
+                onClick={() => setDiscountOpen((open) => !open)}
+              >
+                GST {line.gst_rate}%
+              </button>
+              {discountOpen ? <LineDiscount line={line} onLineDiscount={onLineDiscount} /> : null}
             </div>
           )}
         </div>
@@ -864,6 +895,10 @@ function BillLineRow({
       </div>
     </li>
   );
+}
+
+function lineHasDiscount(line: Line) {
+  return line.discount_kind === "percent" && !!line.discount_value && line.discount_value !== "0";
 }
 
 function LineDiscount({

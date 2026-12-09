@@ -28,7 +28,7 @@ from app.auth import (
     user_public,
 )
 from app.auth import cookie_from_scope as _cookie_from_scope
-from app.auth import get_or_create_demo
+from app.auth import create_demo_user
 from app.auth import reset_request_user, set_request_user
 from app.billing import (
     acting_user_id,
@@ -255,7 +255,7 @@ def create_app() -> FastAPI:
     def auth_demo(request: Request, response: Response, db: Session = Depends(get_db)):
         from app.billing import now_iso
 
-        user = get_or_create_demo(db, now_iso())
+        user = create_demo_user(db, now_iso())
         db.commit()
         _set_session(response, request, user.id)
         return user_public(user)
