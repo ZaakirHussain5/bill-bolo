@@ -31,6 +31,7 @@ from app.config import public_config, static_dir, stt_provider
 from app.db import get_db, init_db
 from app.gst import D
 from app.i18n import reset_lang, set_lang
+from app.layout_settings import dumps_layout, loads_layout
 from app.llm import parse_utterance
 from app.models import Bill, Item
 from app.parser import canonical_unit
@@ -246,6 +247,25 @@ def create_app() -> FastAPI:
         item.active = 0
         db.commit()
         return {"ok": True}
+
+    @app.get("/api/settings/layout")
+    def get_layout(db: Session = Depends(get_db)):
+        from app.models import Setting
+
+        row = db.get(Setting, "layout")
+        return loads_layout(row.value if row else None)
+
+    @app.put("/api/settings/layout")
+    def put_layout(body: dict, db: Session = Depends(get_db)):
+        from app.billing import _set_setting
+
+        try:
+            stored = dumps_layout(body)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        _set_setting(db, "layout", stored)
+        db.commit()
+        return loads_layout(stored)
 
     @app.get("/api/bill")
     def current_bill(db: Session = Depends(get_db)):

@@ -3,8 +3,10 @@ import { api, setApiLang } from "./api";
 import { Billing } from "./Billing";
 import { Catalogue } from "./Catalogue";
 import { History } from "./History";
+import { LayoutEditor } from "./LayoutEditor";
 import { Receipt } from "./Receipt";
-import { BillIcon, ClockIcon, MicIcon, ShelfIcon } from "./icons";
+import { BillIcon, ClockIcon, LayoutIcon, MicIcon, ShelfIcon } from "./icons";
+import { LAYOUT_KEY, layoutFrom, paperClass, readLayout, writeLayout, type LayoutSettings } from "./layout";
 import { LANGS, LangContext, STRINGS, isLang, storeLang, storedLang, useLang, type Lang } from "./i18n";
 import { BOOT_OFFLINE_KEY, readDraft } from "./offline";
 import { rupee } from "./speech";
@@ -27,6 +29,7 @@ export function App() {
   const t = STRINGS[lang];
   const langValue = useMemo(() => ({ lang, t }), [lang, t]);
   const [screen, setScreen] = useState<Screen>("billing");
+  const [layout, setLayout] = useState(readLayout);
   const [bill, setBill] = useState<Bill | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [pending, setPending] = useState<Effect | null>(null);
@@ -84,6 +87,24 @@ export function App() {
     document.documentElement.lang = lang === "en" ? "en-IN" : lang === "hi" ? "hi" : "hi-Latn";
   }, [lang]);
 
+  useEffect(() => {
+    let hasLocal = false;
+    try {
+      hasLocal = localStorage.getItem(LAYOUT_KEY) !== null;
+    } catch {
+      hasLocal = false;
+    }
+    if (hasLocal) return;
+    void api
+      .layout()
+      .then((remote) => {
+        const next = layoutFrom(remote);
+        setLayout(next);
+        writeLayout(next);
+      })
+      .catch(() => undefined);
+  }, []);
+
   const onError = useCallback((message: string) => setError(message), []);
 
   async function newBill() {
@@ -108,6 +129,7 @@ export function App() {
     { id: "billing", label: t.tabBilling, sub: t.tabBillingSub, icon: <BillIcon /> },
     { id: "catalogue", label: t.tabCatalogue, sub: t.tabCatalogueSub, icon: <ShelfIcon /> },
     { id: "history", label: t.tabHistory, sub: t.tabHistorySub, icon: <ClockIcon /> },
+    { id: "layout", label: t.tabLayout, sub: t.tabLayoutSub, icon: <LayoutIcon /> },
   ];
 
   return (
@@ -194,7 +216,7 @@ export function App() {
             />
           ) : screen === "catalogue" ? (
             <Catalogue onError={onError} />
-          ) : (
+          ) : screen === "history" ? (
             <History
               onOpen={(next) => {
                 setBill(next);
@@ -204,20 +226,22 @@ export function App() {
               onShare={openShare}
               onError={onError}
             />
+          ) : (
+            <LayoutEditor layout={layout} bill={bill} onChange={setLayout} />
           )}
         </main>
 
-        <nav className="grid grid-cols-3 border-t border-ink/10 bg-cream pb-[max(8px,env(safe-area-inset-bottom))] pt-1 md:hidden">
+        <nav className="grid grid-cols-4 border-t border-ink/10 bg-cream pb-[max(8px,env(safe-area-inset-bottom))] pt-1 md:hidden">
           {tabs.map((tab) => (
             <Tab key={tab.id} id={tab.id} label={tab.label} hi={tab.sub} active={screen === tab.id} onClick={() => setScreen(tab.id)} icon={tab.icon} />
           ))}
         </nav>
       </div>
 
-      {share ? <ShareSheet bill={share} onClose={() => setShare(null)} /> : null}
+      {share ? <ShareSheet bill={share} layout={layout} onClose={() => setShare(null)} /> : null}
       {bill && bill.lines.length > 0 ? (
-        <div className="print-sheet">
-          <Receipt bill={bill} />
+        <div className={`print-sheet ${paperClass(layout.paper)}`}>
+          <Receipt bill={bill} layout={layout} />
         </div>
       ) : null}
     </div>
@@ -289,7 +313,7 @@ function Tab({
   );
 }
 
-function ShareSheet({ bill, onClose }: { bill: Bill; onClose: () => void }) {
+function ShareSheet({ bill, layout, onClose }: { bill: Bill; layout: LayoutSettings; onClose: () => void }) {
   const { t } = useLang();
   return (
     <div className="no-print fixed inset-0 z-40 flex items-end justify-center bg-ink/40 md:items-center md:p-6" data-testid="share-sheet">
@@ -302,7 +326,7 @@ function ShareSheet({ bill, onClose }: { bill: Bill; onClose: () => void }) {
         </div>
         <div className="md:grid md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] md:gap-4">
         <div className="rounded-[24px] bg-white p-4 shadow-paper">
-          <Receipt bill={bill} />
+          <Receipt bill={bill} layout={layout} />
         </div>
         <div>
         <div className="mt-3 grid grid-cols-2 gap-2 md:mt-0">

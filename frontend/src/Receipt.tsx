@@ -1,5 +1,7 @@
+import type { ReactNode } from "react";
 import type { Bill } from "./types";
 import { useLang } from "./i18n";
+import { defaultLayout, type LayoutField, type LayoutSettings } from "./layout";
 import { rupee, unitLabel } from "./speech";
 
 function ReceiptRow({ label, value }: { label: string; value: string }) {
@@ -11,13 +13,43 @@ function ReceiptRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function Receipt({ bill }: { bill: Bill }) {
+export function Receipt({
+  bill,
+  layout,
+  onEdit,
+}: {
+  bill: Bill;
+  layout?: LayoutSettings;
+  onEdit?: (field: LayoutField) => void;
+}) {
   const { t } = useLang();
+  const shop = layout ?? defaultLayout();
+  const name = shop.businessName.trim() || "Bill Bolo";
   return (
     <article className="text-ink">
       <header className="border-b border-dashed border-ink/20 pb-3 text-center">
+        {shop.showLogo && shop.logoDataUrl ? (
+          <img src={shop.logoDataUrl} alt="" className="mx-auto mb-2 h-12 w-12 object-contain" />
+        ) : null}
         <p className="text-[11px] font-semibold tracking-[0.22em] text-marigold">{t.receiptKicker}</p>
-        <h2 className="text-[22px] font-semibold tracking-tight">Bill Bolo</h2>
+        <EditText field="businessName" onEdit={onEdit}>
+          <h2 className="text-[22px] font-semibold tracking-tight">{name}</h2>
+        </EditText>
+        {shop.showAddress && shop.address ? (
+          <EditText field="address" onEdit={onEdit}>
+            <p className="text-[13px] text-ink-soft">{shop.address}</p>
+          </EditText>
+        ) : null}
+        {shop.showPhone && shop.phone ? (
+          <EditText field="phone" onEdit={onEdit}>
+            <p className="text-[13px] text-ink-soft">{shop.phone}</p>
+          </EditText>
+        ) : null}
+        {shop.showGstin && shop.gstin ? (
+          <EditText field="gstin" onEdit={onEdit}>
+            <p className="text-[13px] text-ink-soft">GSTIN {shop.gstin}</p>
+          </EditText>
+        ) : null}
         <p className="text-[13px] text-ink-soft">
           Bill #{bill.id} · {bill.day_label} · {bill.time_label}
         </p>
@@ -67,6 +99,28 @@ export function Receipt({ bill }: { bill: Bill }) {
       <p className="mt-3 text-center text-[11px] text-ink-soft">
         {bill.gst_mode === "exclusive" ? t.gstNoteExclusive : bill.tax_split_applied === "igst" ? t.gstNoteIgst : t.gstNote}
       </p>
+      {shop.showFooter && shop.footer ? (
+        <EditText field="footer" onEdit={onEdit}>
+          <p className="mt-2 text-center text-[13px]">{shop.footer}</p>
+        </EditText>
+      ) : null}
     </article>
+  );
+}
+
+function EditText({
+  field,
+  onEdit,
+  children,
+}: {
+  field: LayoutField;
+  onEdit?: (field: LayoutField) => void;
+  children: ReactNode;
+}) {
+  if (!onEdit) return <>{children}</>;
+  return (
+    <button type="button" onClick={() => onEdit(field)} className="w-full rounded-lg text-center hover:bg-[#FFF4E2]" data-edit={field}>
+      {children}
+    </button>
   );
 }

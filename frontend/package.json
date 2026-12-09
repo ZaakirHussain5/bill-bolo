@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test offline.test.ts"
+    "test": "node --experimental-strip-types --test offline.test.ts layout.test.ts"
   },
   "dependencies": {
     "@fontsource/jost": "^5.2.8",

@@ -134,4 +134,4 @@ export type AppConfig = {
   languages?: string[];
 };
 
-export type Screen = "billing" | "catalogue" | "history";
+export type Screen = "billing" | "catalogue" | "history" | "layout";

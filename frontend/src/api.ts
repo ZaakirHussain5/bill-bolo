@@ -1,3 +1,4 @@
+import type { LayoutSettings } from "./layout";
 import type { AppConfig, Bill, BillSummary, CatalogueItem, Customer, UtteranceResult } from "./types";
 
 let currentLang = "";
@@ -39,6 +40,9 @@ function json(method: string, body: unknown): RequestInit {
 
 export const api = {
   config: () => send<AppConfig>("/api/config"),
+  layout: () => send<Omit<LayoutSettings, "logoDataUrl">>("/api/settings/layout"),
+  saveLayout: (body: Omit<LayoutSettings, "logoDataUrl">) =>
+    send<Omit<LayoutSettings, "logoDataUrl">>("/api/settings/layout", json("PUT", body)),
   bill: () => send<Bill>("/api/bill"),
   setCustomer: (body: Partial<Customer>) => send<Bill>("/api/bill/customer", json("PATCH", body)),
   say: (text: string, context?: Record<string, unknown> | null) =>
