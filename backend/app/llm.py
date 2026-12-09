@@ -138,6 +138,11 @@ def llm_parse(text: str, db: Session, provider: str) -> dict:
 
 
 def parse_utterance(text: str, db: Session) -> tuple[dict, str]:
+    # Customer (and later discount) phrases stay on the rule parser so a model
+    # is never required to fill a bill header or to do money.
+    ruled = rule_parse(text)
+    if ruled.get("action") in {"customer", "discount"}:
+        return ruled, "rules"
     provider = llm_provider()
     if provider in {"openai", "groq"}:
         try:

@@ -56,6 +56,7 @@ export function History({
                       {bill.is_active ? <span className="ml-2 text-[12px] font-medium text-[#C47E12]">{t.current}</span> : null}
                     </p>
                     <p className="truncate text-[13px] text-ink-soft">
+                      {bill.customer_name ? `${bill.customer_name} · ` : ""}
                       {bill.time_label} · {bill.names.slice(0, 3).join(", ")}
                       {bill.names.length > 3 ? "…" : ""}
                     </p>

@@ -40,6 +40,23 @@ button {
   display: none;
 }
 
+@page thermal58 {
+  size: 58mm auto;
+  margin: 2mm;
+}
+@page thermal80 {
+  size: 80mm auto;
+  margin: 3mm;
+}
+@page a4sheet {
+  size: A4;
+  margin: 12mm;
+}
+
+.print-sheet.paper-58 { page: thermal58; }
+.print-sheet.paper-80 { page: thermal80; }
+.print-sheet.paper-a4 { page: a4sheet; }
+
 @media print {
   body {
     background: white !important;
@@ -55,8 +72,12 @@ button {
     inset: 0;
     background: white;
     color: #1f2a5c;
-    padding: 24px;
+    padding: 0;
   }
+
+  .print-sheet.paper-58 { width: 58mm; }
+  .print-sheet.paper-80 { width: 80mm; }
+  .print-sheet.paper-a4 { width: 186mm; }
 }
 
 /* Letter-spacing breaks Devanagari conjuncts; drop it in Hindi mode. */
@@ -103,6 +124,9 @@ html[lang="hi"] [class*="tracking-"] {
 }
 .bb-pop { display: inline-block; transform-origin: 20% 70%; animation: bb-pop 1.6s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
 
+.bb-swipe { transition: transform 0.18s ease; }
+
 @media (prefers-reduced-motion: reduce) {
   .bb-ripple, .bb-eq, .bb-row-in, .bb-pop, .bb-wave, .bb-dot, .animate-ping, .animate-pulse { animation: none !important; }
+  .bb-swipe { transition: none; }
 }

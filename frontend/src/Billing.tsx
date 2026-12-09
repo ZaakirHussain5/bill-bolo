@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
+import { Adjustments } from "./Adjustments";
+import { CustomerSection } from "./Customer";
+import { FallbackPanel, type VoiceFailure } from "./Fallback";
 import { MicIcon, SendIcon } from "./icons";
+import { isNetworkError, readCatalogue, withAdjust, withCustomer, withItem, withLineDiscount, withPrice, withQty, withoutLine, writeCatalogue } from "./offline";
 import { speechLocale, useLang } from "./i18n";
 import { rupee, speak, unitLabel } from "./speech";
-import type { AppConfig, Bill, Effect, Line } from "./types";
+import type { AppConfig, Bill, CatalogueItem, Effect, Line } from "./types";
+import { useOfflineBill } from "./useOfflineBill";
 import { useVoice } from "./voice";
 
 type Props = {
@@ -19,6 +24,8 @@ type Props = {
 export function Billing({ bill, config, pending, onBill, onPending, onShare, onError }: Props) {
   const { lang, t } = useLang();
   const locale = speechLocale(lang);
+  const draft = useOfflineBill(bill, onBill);
+  const shown = draft.bill;
   const [text, setText] = useState("");
   const [typing, setTyping] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -28,22 +35,51 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
   const busyRef = useRef(false);
   const [transcribing, setTranscribing] = useState(0);
   const queue = useRef<string[]>([]);
+  const [failure, setFailure] = useState<{ kind: VoiceFailure; heard: string } | null>(null);
+  const [catalogue, setCatalogue] = useState<CatalogueItem[]>(() => readCatalogue());
+
+  useEffect(() => {
+    void api
+      .catalogue()
+      .then((items) => {
+        setCatalogue(items);
+        writeCatalogue(items);
+      })
+      .catch(() => {
+        /* the cached catalogue still lets the chips work offline */
+      });
+  }, []);
+
+  function failVoice(kind: VoiceFailure, heard = "") {
+    setFailure({ kind, heard });
+    setTyping(false);
+  }
 
   const voice = useVoice({
     mode: config.stt_provider === "browser" ? "browser" : "server",
     locale,
     onUtterance: (heard) => void submit(heard),
+    onLowConfidence: (heard) => failVoice("low", heard),
+    onEmpty: () => failVoice("empty"),
     onAudio: (blob) => {
       setTranscribing((n) => n + 1);
       void api
         .transcribe(blob)
         .then((result) => {
-          if (result.text?.trim()) void submit(result.text);
+          const heard = result.text?.trim() ?? "";
+          if (!heard) {
+            failVoice("empty");
+            return;
+          }
+          void submit(heard);
         })
-        .catch((error: unknown) => onError(error instanceof Error ? error.message : t.micFailed))
+        .catch((error: unknown) => {
+          if (isNetworkError(error)) failVoice("network");
+          else failVoice("stt");
+        })
         .finally(() => setTranscribing((n) => Math.max(0, n - 1)));
     },
-    onError: (reason) => onError(reason === "unsupported" ? t.noBrowserMic : reason === "denied" ? t.micDenied : t.micFailed),
+    onError: (reason) => failVoice(reason === "unsupported" ? "unsupported" : reason === "denied" ? "denied" : "stt"),
   });
 
   useEffect(() => {
@@ -67,17 +103,25 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     busyRef.current = true;
     setBusy(true);
     setText("");
+    if (!draft.online) {
+      failVoice("network", utterance);
+      busyRef.current = false;
+      setBusy(false);
+      return;
+    }
     try {
       const context = (questionRef.current?.context as Record<string, unknown> | undefined) ?? null;
       const result = await api.say(utterance, context);
       onBill(result.bill);
+      setFailure(null);
       const ambiguous = result.effects.find((effect) => effect.type === "ambiguous");
       onPending(ambiguous || null);
       setQuestion(result.clarify && !ambiguous ? result.clarify : null);
       if (result.effects.some((effect) => effect.type === "share")) onShare(result.bill);
       if (result.speech) say(result.speech);
     } catch (error) {
-      onError(error instanceof Error ? error.message : t.didntGet);
+      if (isNetworkError(error)) failVoice("network", utterance);
+      else onError(error instanceof Error ? error.message : t.didntGet);
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -88,17 +132,36 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
 
   async function choose(itemId: number) {
     if (!pending) return;
+    const candidate = (pending.candidates || []).find((row) => row.item_id === itemId);
     setBusy(true);
     try {
-      const next = await api.choose({
-        item_id: itemId,
-        qty: pending.qty || "1",
-        unit: pending.unit,
-        heard: pending.heard || pending.name || "",
-      });
-      onBill(next);
+      await draft.commit(
+        () =>
+          api.choose({
+            item_id: itemId,
+            qty: pending.qty || "1",
+            unit: pending.unit,
+            heard: pending.heard || pending.name || "",
+          }),
+        (current) =>
+          withItem(
+            current,
+            {
+              id: itemId,
+              slug: candidate?.slug || "",
+              name: candidate?.name || pending.name || "",
+              name_hi: candidate?.name_hi || "",
+              aliases: [],
+              unit: candidate?.unit || pending.unit || "piece",
+              price: candidate?.price || "0.00",
+              gst_rate: candidate?.gst_rate || "0",
+              category: "other",
+            },
+            pending.qty || "1",
+          ),
+      );
       onPending(null);
-      say(t.sayAdded);
+      if (draft.online) say(t.sayAdded);
     } catch (error) {
       onError(error instanceof Error ? error.message : t.addFailed);
     } finally {
@@ -108,10 +171,83 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
 
   async function remove(id: number) {
     try {
-      onBill(await api.removeLine(id));
+      await draft.commit(
+        () => api.removeLine(id),
+        (current) => withoutLine(current, id),
+      );
     } catch (error) {
       onError(error instanceof Error ? error.message : t.removeFailed);
     }
+  }
+
+  async function changeQty(id: number, qty: string) {
+    if (Number(qty) <= 0) {
+      await remove(id);
+      return;
+    }
+    try {
+      await draft.commit(
+        () => api.setRate(id, { qty }),
+        (current) => withQty(current, id, qty),
+      );
+    } catch (error) {
+      onError(error instanceof Error ? error.message : t.saveFailed);
+    }
+  }
+
+  async function changePrice(id: number, unitPrice: string) {
+    try {
+      await draft.commit(
+        () => api.setRate(id, { unit_price: unitPrice }),
+        (current) => withPrice(current, id, unitPrice),
+      );
+    } catch (error) {
+      onError(error instanceof Error ? error.message : t.saveFailed);
+    }
+  }
+
+  async function addCatalogueItem(item: CatalogueItem) {
+    setBusy(true);
+    try {
+      await draft.commit(
+        () => api.choose({ item_id: item.id, qty: "1", unit: null, heard: item.name }),
+        (current) => withItem(current, item),
+      );
+      setFailure(null);
+    } catch (error) {
+      onError(error instanceof Error ? error.message : t.addFailed);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveAdjust(patch: Parameters<typeof api.setAdjustments>[0]) {
+    try {
+      await draft.commit(
+        () => api.setAdjustments(patch),
+        (current) => withAdjust(current, patch),
+      );
+    } catch (error) {
+      onError(error instanceof Error ? error.message : t.saveFailed);
+    }
+  }
+
+  async function lineDiscount(id: number, kind: string, value: string) {
+    try {
+      await draft.commit(
+        () => api.setRate(id, { discount_kind: kind, discount_value: value }),
+        (current) => withLineDiscount(current, id, kind, value),
+      );
+    } catch (error) {
+      onError(error instanceof Error ? error.message : t.saveFailed);
+    }
+  }
+
+  async function saveCustomer(next: Bill["customer"]) {
+    await draft.commit(
+      () => api.setCustomer(next),
+      (current) => withCustomer(current, next),
+    );
   }
 
   const mode =
@@ -136,7 +272,21 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     <div className="flex min-h-0 flex-1 flex-col md:grid md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:gap-5 md:px-6 md:pb-6 lg:gap-6 lg:px-8">
       {/* Bill: top on phones, right column on wide screens */}
       <section className="order-1 flex min-h-0 flex-1 flex-col md:order-2 md:rounded-[32px] md:bg-white/60 md:p-2 md:shadow-paper">
-        <BillPanel bill={bill} mode={mode} pending={pending} onRemove={remove} onBill={onBill} onError={onError} onShare={onShare} />
+        <BillPanel
+          bill={shown}
+          offline={!draft.online}
+          mode={mode}
+          pending={pending}
+          onRemove={remove}
+          onQty={changeQty}
+          onPrice={changePrice}
+          onLineDiscount={lineDiscount}
+          onAdjust={saveAdjust}
+          onCustomer={saveCustomer}
+          onBill={onBill}
+          onError={onError}
+          onShare={onShare}
+        />
       </section>
 
       {/* Voice: docked at the bottom on phones, left column on wide screens */}
@@ -177,7 +327,21 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
             </div>
           ) : null}
 
-          <div className="rounded-[28px] md:bg-white md:p-6 md:shadow-paper">
+          {failure ? (
+            <FallbackPanel
+              kind={failure.kind}
+              heard={failure.heard}
+              catalogue={catalogue}
+              busy={busy || draft.syncing}
+              onAdd={(item) => void addCatalogueItem(item)}
+              onTryAgain={() => {
+                setFailure(null);
+                voice.start();
+              }}
+              onCorrect={(utterance) => void submit(utterance)}
+            />
+          ) : null}
+          <div className={`rounded-[28px] md:bg-white md:p-6 md:shadow-paper ${failure ? "hidden" : ""}`}>
             <div className="hidden md:block">
               <p className="text-[12px] font-semibold uppercase tracking-[0.18em] text-marigold">{t.voiceTitle}</p>
               <p className="mt-1 text-[22px] font-semibold leading-tight lg:text-[26px]">{t.tagline}</p>
@@ -321,17 +485,29 @@ function Dots() {
 
 function BillPanel({
   bill,
+  offline,
   mode,
   pending,
   onRemove,
+  onQty,
+  onPrice,
+  onLineDiscount,
+  onAdjust,
+  onCustomer,
   onBill,
   onError,
   onShare,
 }: {
   bill: Bill;
+  offline: boolean;
   mode: string;
   pending: Effect | null;
   onRemove: (id: number) => void;
+  onQty: (id: number, qty: string) => void;
+  onPrice: (id: number, price: string) => void;
+  onLineDiscount: (id: number, kind: string, value: string) => void;
+  onAdjust: (patch: Parameters<typeof api.setAdjustments>[0]) => Promise<void>;
+  onCustomer: (next: Bill["customer"]) => Promise<void>;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
   onShare: (bill: Bill) => void;
@@ -359,11 +535,18 @@ function BillPanel({
             <span className="mr-1 text-[28px] text-marigold">₹</span>
             {bill.payable_rupees.toLocaleString("en-IN")}
           </p>
-          <p className="pb-1 text-right text-[13px] text-ink-soft">
-            Bill #{bill.id}
-            <br />
-            {count === 0 ? t.emptyBill : count === 1 ? t.oneItem : t.nItems(count)}
-          </p>
+          <div className="pb-1 text-right text-[13px] text-ink-soft">
+            {offline ? (
+              <p className="mb-1 inline-block rounded-full bg-[#F8E3C0] px-3 py-1 text-[12px] font-semibold text-ink" data-testid="offline-badge">
+                {t.offlineSaved}
+              </p>
+            ) : null}
+            <p>
+              Bill #{bill.id}
+              <br />
+              {count === 0 ? t.emptyBill : count === 1 ? t.oneItem : t.nItems(count)}
+            </p>
+          </div>
         </div>
         {blocked ? (
           <p className="mt-1 text-[12px] font-medium text-[#B3261E]">{t.unpricedNote(bill.missing_rates)}</p>
@@ -373,6 +556,7 @@ function BillPanel({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3 md:px-2">
+        <CustomerSection bill={bill} onBill={onBill} onError={onError} persist={onCustomer} />
         <div className="rounded-[28px] bg-white px-4 py-4 shadow-paper md:px-5" data-testid="bill-lines">
           {count === 0 ? (
             <div className="px-1 py-6 text-center md:py-12">
@@ -384,16 +568,38 @@ function BillPanel({
             <>
               <ul className="space-y-3">
                 {bill.lines.map((line) => (
-                  <BillLineRow key={line.id} line={line} delay={delays.get(line.id)} onRemove={onRemove} onBill={onBill} onError={onError} />
+                  <BillLineRow
+                    key={line.id}
+                    line={line}
+                    delay={delays.get(line.id)}
+                    onRemove={onRemove}
+                    onQty={onQty}
+                    onPrice={onPrice}
+                    onLineDiscount={onLineDiscount}
+                    onBill={onBill}
+                    onError={onError}
+                  />
                 ))}
               </ul>
               {!pending ? (
-                <div className="mt-2 space-y-1 border-t border-dashed border-ink/15 pt-3 text-[13px] text-ink-soft">
-                  <Row label="Taxable" value={rupee(bill.taxable_total, true)} />
-                  {bill.breakup.map((row) => (
-                    <Row key={row.rate} label={`GST ${row.rate}% · CGST / SGST`} value={`${rupee(row.cgst, true)} / ${rupee(row.sgst, true)}`} />
-                  ))}
-                  <Row label="Round off" value={rupee(bill.round_off, true)} />
+                <div className="mt-3 text-[13px] text-ink-soft">
+                  <Adjustments bill={bill} onSave={onAdjust} />
+                  <div className="mt-3 space-y-1 border-t border-dashed border-ink/15 pt-3">
+                    {offline ? <p>{t.taxWhenOnline}</p> : null}
+                    <Row label={t.subtotal} value={rupee(bill.subtotal, true)} />
+                    <Row label={t.discount} value={rupee(bill.discount_total, true)} />
+                    <Row label={t.taxableValue} value={rupee(bill.taxable_total, true)} />
+                    {bill.tax_split_applied === "igst" ? (
+                      <Row label={t.igst} value={rupee(bill.igst_total, true)} />
+                    ) : (
+                      <>
+                        <Row label={t.cgst} value={rupee(bill.cgst_total, true)} />
+                        <Row label={t.sgst} value={rupee(bill.sgst_total, true)} />
+                      </>
+                    )}
+                    <Row label={t.roundOff} value={rupee(bill.round_off, true)} />
+                    <Row label={t.grandTotal} value={rupee(bill.payable_rupees)} />
+                  </div>
                 </div>
               ) : null}
             </>
@@ -444,12 +650,18 @@ function BillLineRow({
   line,
   delay,
   onRemove,
+  onQty,
+  onPrice,
+  onLineDiscount,
   onBill,
   onError,
 }: {
   line: Line;
   delay?: number;
   onRemove: (id: number) => void;
+  onQty: (id: number, qty: string) => void;
+  onPrice: (id: number, price: string) => void;
+  onLineDiscount: (id: number, kind: string, value: string) => void;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
 }) {
@@ -459,7 +671,23 @@ function BillLineRow({
   const [save, setSave] = useState(true);
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [editingPrice, setEditingPrice] = useState(false);
+  const [price, setPrice] = useState(line.unit_price);
+  const drag = useRef<{ x: number; dx: number } | null>(null);
+  const [shift, setShift] = useState(0);
   const valid = /^\d+(\.\d{1,2})?$/.test(rate.trim()) && Number(rate) > 0;
+  const priceValid = /^\d+(\.\d{1,2})?$/.test(price.trim()) && Number(price) > 0;
+
+  function nudge(direction: number) {
+    const next = Math.round((Number(line.qty) + direction) * 1000) / 1000;
+    void onQty(line.id, String(next));
+  }
+
+  function commitPrice() {
+    setEditingPrice(false);
+    if (!priceValid || price.trim() === line.unit_price) return;
+    void onPrice(line.id, price.trim());
+  }
 
   async function commit() {
     setTouched(true);
@@ -477,11 +705,59 @@ function BillLineRow({
   return (
     <li
       style={delay === undefined ? undefined : { animationDelay: `${delay}s` }}
-      className={`${delay === undefined ? "" : "bb-row-in "}border-b border-dashed border-ink/10 pb-3 last:border-0 ${line.needs_rate ? "-mx-2 rounded-2xl border-l-4 border-l-[#D93025] bg-[#FEF4F3] px-2 pt-2" : ""}`}
-      data-testid={line.needs_rate ? "line-needs-rate" : undefined}
+      className={`${delay === undefined ? "" : "bb-row-in "}relative overflow-hidden border-b border-dashed border-ink/10 pb-3 last:border-0 ${line.needs_rate ? "-mx-2 rounded-2xl border-l-4 border-l-[#D93025] bg-[#FEF4F3] px-2 pt-2" : ""}`}
+      data-testid={line.needs_rate ? "line-needs-rate" : "bill-line"}
+      onPointerDown={(event) => {
+        if ((event.target as HTMLElement).closest("button, input, select, label")) return;
+        drag.current = { x: event.clientX, dx: 0 };
+      }}
+      onPointerMove={(event) => {
+        if (!drag.current) return;
+        const dx = Math.min(0, event.clientX - drag.current.x);
+        drag.current.dx = dx;
+        setShift(Math.max(dx, -112));
+      }}
+      onPointerUp={() => {
+        if (drag.current && drag.current.dx < -72) onRemove(line.id);
+        drag.current = null;
+        setShift(0);
+      }}
+      onPointerCancel={() => {
+        drag.current = null;
+        setShift(0);
+      }}
     >
-      <div className="flex items-start gap-3">
-        <div className="grid h-11 min-w-11 place-items-center rounded-2xl bg-[#FFF4E2] px-2 text-[15px] font-semibold tabular">{line.qty}</div>
+      <div
+        className="pointer-events-none absolute inset-y-1 right-1 grid place-items-center"
+        aria-hidden
+      >
+        <span className="rounded-full bg-[#D93025] px-3 py-1 text-[12px] font-semibold text-white">{t.delete}</span>
+      </div>
+      <div
+        className={`bb-swipe relative flex items-start gap-3 ${line.needs_rate ? "bg-[#FEF4F3]" : "bg-white"}`}
+        style={{ transform: `translateX(${shift}px)` }}
+      >
+        <div className="flex h-11 items-center rounded-2xl bg-[#FFF4E2]">
+          <button
+            type="button"
+            className="h-11 w-10 text-[18px] font-semibold"
+            aria-label={`${t.decrease} ${line.name}`}
+            data-testid="qty-dec"
+            onClick={() => nudge(-1)}
+          >
+            −
+          </button>
+          <span className="min-w-5 text-center text-[15px] font-semibold tabular">{line.qty}</span>
+          <button
+            type="button"
+            className="h-11 w-10 text-[18px] font-semibold"
+            aria-label={`${t.increase} ${line.name}`}
+            data-testid="qty-inc"
+            onClick={() => nudge(1)}
+          >
+            +
+          </button>
+        </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             <p className="font-semibold leading-tight">
@@ -544,9 +820,37 @@ function BillLineRow({
               </label>
             </div>
           ) : (
-            <p className="text-[13px] text-ink-soft">
-              {unitLabel(line.unit)} · {rupee(line.unit_price, true)} · GST {line.gst_rate}%
-            </p>
+            <div className="text-[13px] text-ink-soft">
+              {unitLabel(line.unit)} ·{" "}
+              {editingPrice ? (
+                <input
+                  autoFocus
+                  inputMode="decimal"
+                  value={price}
+                  aria-label={`${t.editPrice} ${line.name}`}
+                  data-testid="edit-price"
+                  onChange={(event) => setPrice(event.target.value)}
+                  onBlur={commitPrice}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") commitPrice();
+                  }}
+                  className="h-8 w-20 rounded-lg border border-ink/20 bg-white px-2 text-[16px] tabular text-ink outline-none"
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="underline decoration-ink/30 decoration-dotted underline-offset-2"
+                  onClick={() => {
+                    setPrice(line.unit_price);
+                    setEditingPrice(true);
+                  }}
+                >
+                  {rupee(line.unit_price, true)}
+                </button>
+              )}{" "}
+              · GST {line.gst_rate}%
+              <LineDiscount line={line} onLineDiscount={onLineDiscount} />
+            </div>
           )}
         </div>
         <button
@@ -559,6 +863,39 @@ function BillLineRow({
         </button>
       </div>
     </li>
+  );
+}
+
+function LineDiscount({
+  line,
+  onLineDiscount,
+}: {
+  line: Line;
+  onLineDiscount: (id: number, kind: string, value: string) => void;
+}) {
+  const { t } = useLang();
+  const [value, setValue] = useState(line.discount_kind === "percent" ? line.discount_value : "");
+  useEffect(() => {
+    setValue(line.discount_kind === "percent" ? line.discount_value : "");
+  }, [line.discount_kind, line.discount_value]);
+  return (
+    <label className="ml-2 inline-flex items-center gap-1 align-middle">
+      <span className="sr-only">{t.lineDiscount}</span>
+      <input
+        inputMode="decimal"
+        value={value}
+        placeholder="%"
+        aria-label={`${t.lineDiscount} ${line.name}`}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={() => {
+          const trimmed = value.trim();
+          const current = line.discount_kind === "percent" ? line.discount_value : "";
+          if (trimmed === current) return;
+          onLineDiscount(line.id, trimmed ? "percent" : "", trimmed || "0");
+        }}
+        className="h-8 w-14 rounded-lg border border-ink/15 bg-white px-2 text-[16px] tabular text-ink outline-none"
+      />
+    </label>
   );
 }
 

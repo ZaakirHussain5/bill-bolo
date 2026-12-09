@@ -37,6 +37,15 @@ export function ShelfIcon({ className = "h-5 w-5" }: Props) {
   );
 }
 
+export function LayoutIcon({ className = "h-5 w-5" }: Props) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+      <rect x="4" y="3.5" width="16" height="17" rx="1.5" />
+      <path d="M8 8h8M8 12h8M8 16h5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function ClockIcon({ className = "h-5 w-5" }: Props) {
   return (
     <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>

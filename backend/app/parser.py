@@ -401,10 +401,145 @@ def parse_chunk(original_chunk: str) -> dict | None:
     return {"name": name, "qty": qty, "unit": unit, "heard": heard, "qty_given": qty_given}
 
 
+def parse_discount(text: str) -> dict | None:
+    """A bill-level discount, said on its own. A sale with a unit is left to the item parser."""
+    prepared = (text or "").replace("%", " percent ").replace("％", " percent ")
+    roman = for_parse(prepared)
+    if not roman or not re.search(r"\b(discount|chhoot|chhut|chhhoot|off)\b", roman):
+        return None
+    if re.search(r"\b(kilo|kg|gram|litre|liter|packet|piece|darjan|dozen)\b", roman):
+        return None
+    if re.search(r"\b(hatao|hata do|hatado|remove|delete|mat|no discount|zero discount)\b", roman):
+        return {"action": "discount", "discount": {"kind": "", "value": "0"}, "items": []}
+
+    def amount_of(token: str) -> str | None:
+        if re.fullmatch(r"\d+(?:\.\d+)?", token):
+            return token
+        number = NUMBER_WORDS.get(token)
+        if number is None:
+            return None
+        rendered = format(number, "f")
+        if "." in rendered:
+            rendered = rendered.rstrip("0").rstrip(".")
+        return rendered or None
+
+    percent = re.search(r"\b(?P<num>\d+(?:\.\d+)?|[a-z]+)\s+(?:percent|pratishat|percentage)\b", roman)
+    if percent:
+        value = amount_of(percent.group("num"))
+        if value is not None:
+            return {"action": "discount", "discount": {"kind": "percent", "value": value}, "items": []}
+    flat = re.search(r"\b(?P<num>\d+(?:\.\d+)?|[a-z]+)\s+(?:rupaye|rupay|rupee|rupees|rs|rupye)\b", roman)
+    if flat:
+        value = amount_of(flat.group("num"))
+        if value is not None:
+            return {"action": "discount", "discount": {"kind": "flat", "value": value}, "items": []}
+    return None
+
+
+def parse_customer(text: str) -> dict | None:
+    """A customer detail, when the utterance is clearly about the buyer and not a sale.
+
+    Returns an action of ``customer`` or None. A quantity with a unit stays a sale,
+    so "two kilo atta" is never captured here.
+    """
+    original = (text or "").strip()
+    roman = for_parse(original)
+    if not roman:
+        return None
+    if re.search(r"\b(kilo|kg|gram|litre|liter|packet|piece|darjan|dozen)\b", roman):
+        return None
+    marked = bool(
+        re.search(r"\b(customer|grahak|graahak|gstin)\b", roman)
+        or re.search(r"\bgst\s+(number|no|num)\b", roman)
+        or re.search(r"\b(phone|mobile|fon|mobail)\b", roman)
+    )
+    if not marked:
+        return None
+
+    fields: dict[str, str] = {}
+    working = roman
+    gst = re.search(r"\b(\d{2}[a-z]{5}\d{4}[a-z][0-9a-z]z[0-9a-z])\b", working)
+    if gst and re.search(r"\bgst", working):
+        fields["gstin"] = gst.group(1).upper()
+        working = working.replace(gst.group(1), " ")
+
+    phone = re.search(r"(?:\+?91\s*)?([6-9]\d{9})\b", working)
+    if phone and re.search(r"\b(phone|mobile|fon|mobail|number|nambar|customer|grahak|graahak)\b", working):
+        fields["phone"] = phone.group(1)
+
+    name = _customer_name(original)
+    if name:
+        fields["name"] = name
+
+    state, invalid_state = _customer_state(original, working)
+    if state:
+        fields["state"] = state
+
+    if not fields and not invalid_state:
+        return None
+    out: dict = {"action": "customer", "customer": fields, "items": []}
+    if invalid_state:
+        out["state_invalid"] = True
+    return out
+
+
+def _customer_name(original: str) -> str | None:
+    """Keep the name in the script it was spoken in."""
+    match = re.search(
+        r"(?:customer|grahak|graahak|ग्राहक)\s+(?:का\s*|की\s*|के\s*|ka\s+|ki\s+|ke\s+)?(?:name|naam|नाम)\s+(?:hai\s+|है\s+)?(.+)",
+        original,
+        flags=re.I,
+    )
+    if not match:
+        return None
+    chunk = re.split(
+        r"(?:phone|mobile|fon|mobail|number|nambar|gstin|gst|state|rajya|फ़ोन|फोन|राज्य|स्टेट)\b",
+        match.group(1),
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+    words: list[str] = []
+    for word in chunk.split():
+        if word.isupper() or word.islower():
+            words.append(word[:1].upper() + word[1:].lower())
+        else:
+            words.append(word)
+    cleaned = " ".join(words).strip(" ,.")
+    return cleaned[:160] or None
+
+
+def _customer_state(original: str, roman: str) -> tuple[str | None, bool]:
+    from app.states import ALIASES, STATES, match_state
+
+    mentioned = bool(re.search(r"\b(state|rajya|rajy)\b", roman) or "राज्य" in original)
+    if not mentioned:
+        return None, False
+    captured = re.search(r"\b(?:state|rajya|rajy)\s+(?:hai\s+)?([a-z][a-z ]*)", roman)
+    if captured:
+        chunk = re.split(r"\b(?:phone|mobile|fon|mobail|number|nambar|gstin|gst|naam|name)\b", captured.group(1))[0]
+        found = match_state(chunk)
+        if found:
+            return found, False
+    hay = original.lower()
+    for alias, label in sorted(ALIASES.items(), key=lambda item: len(item[0]), reverse=True):
+        if alias.lower() in hay:
+            return label, False
+    for label in sorted(STATES, key=len, reverse=True):
+        if label.lower() in hay or label.lower() in roman:
+            return label, False
+    return None, True
+
+
 def parse(text: str) -> dict:
     raw = (text or "").strip()
     if not raw:
         return {"action": "add", "items": []}
+    discount = parse_discount(raw)
+    if discount:
+        return discount
+    customer = parse_customer(raw)
+    if customer:
+        return customer
     action = detect_action(raw)
     if action in {"query", "share", "clear"}:
         return {"action": action, "items": []}

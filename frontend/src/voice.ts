@@ -28,7 +28,7 @@ type SpeechRec = {
   start: () => void;
   stop: () => void;
   abort: () => void;
-  onresult: ((event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string; confidence?: number } }> }) => void) | null;
   onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
 };
@@ -39,13 +39,19 @@ type Options = {
   onUtterance: (text: string) => void;
   onAudio: (blob: Blob) => void;
   onError: (reason: "unsupported" | "denied" | "failed") => void;
+  /** A final result the browser itself marked as a weak match. */
+  onLowConfidence?: (text: string) => void;
+  /** The speaker paused, and nothing usable came back. */
+  onEmpty?: () => void;
 };
 
 /**
  * Hands-free listening. Speech is buffered silently (never shown) and handed
  * over once the speaker pauses for SILENCE_MS. Listening resumes afterwards.
  */
-export function useVoice({ mode, locale, onUtterance, onAudio, onError }: Options) {
+const LOW_CONFIDENCE = 0.45;
+
+export function useVoice({ mode, locale, onUtterance, onAudio, onError, onLowConfidence, onEmpty }: Options) {
   const [state, setState] = useState<VoiceState>("idle");
   const active = useRef(false);
   const muted = useRef(false);
@@ -53,8 +59,10 @@ export function useVoice({ mode, locale, onUtterance, onAudio, onError }: Option
   const timer = useRef<number | null>(null);
   const buffer = useRef({ final: "", interim: "" });
   const media = useRef<{ stream: MediaStream; ctx: AudioContext; raf: number; recorder: MediaRecorder | null } | null>(null);
-  const handlers = useRef({ onUtterance, onAudio, onError });
-  handlers.current = { onUtterance, onAudio, onError };
+  const handlers = useRef({ onUtterance, onAudio, onError, onLowConfidence, onEmpty });
+  handlers.current = { onUtterance, onAudio, onError, onLowConfidence, onEmpty };
+  const confidence = useRef<number[]>([]);
+  const heardSpeech = useRef(false);
   const serverHooks = useRef<{ pause: () => void; resume: () => void } | null>(null);
   const localeRef = useRef(locale);
   localeRef.current = locale;
@@ -78,16 +86,22 @@ export function useVoice({ mode, locale, onUtterance, onAudio, onError }: Option
     rec.continuous = true;
     rec.interimResults = true;
     buffer.current = { final: "", interim: "" };
+    confidence.current = [];
     rec.onresult = (event) => {
       if (muted.current) return;
       let interim = "";
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const piece = event.results[i][0].transcript;
-        if (event.results[i].isFinal) buffer.current.final += `${piece} `;
-        else interim += piece;
+        if (event.results[i].isFinal) {
+          buffer.current.final += `${piece} `;
+          const score = event.results[i][0].confidence;
+          // Chrome often reports 0. That is "unknown", not a weak match.
+          if (typeof score === "number" && score > 0) confidence.current.push(score);
+        } else interim += piece;
       }
       buffer.current.interim = interim;
       if ((buffer.current.final + interim).trim()) {
+        heardSpeech.current = true;
         setState("hearing");
         clearTimer();
         // A pause ends the utterance: stop, flush in onend, then resume.
@@ -103,9 +117,18 @@ export function useVoice({ mode, locale, onUtterance, onAudio, onError }: Option
     rec.onend = () => {
       clearTimer();
       const text = `${buffer.current.final} ${buffer.current.interim}`.trim();
+      const scores = confidence.current;
+      const weak = scores.length > 0 && scores.reduce((sum, score) => sum + score, 0) / scores.length < LOW_CONFIDENCE;
+      const spoke = heardSpeech.current;
       buffer.current = { final: "", interim: "" };
+      confidence.current = [];
+      heardSpeech.current = false;
       recRef.current = null;
-      if (text && !muted.current) handlers.current.onUtterance(text);
+      if (!muted.current) {
+        if (text && weak && handlers.current.onLowConfidence) handlers.current.onLowConfidence(text);
+        else if (text) handlers.current.onUtterance(text);
+        else if (spoke) handlers.current.onEmpty?.();
+      }
       if (active.current && !muted.current) {
         setState("listening");
         window.setTimeout(() => {
