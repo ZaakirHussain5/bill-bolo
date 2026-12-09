@@ -1,4 +1,4 @@
-import type { AppConfig, Bill, BillSummary, CatalogueItem, UtteranceResult } from "./types";
+import type { AppConfig, Bill, BillSummary, CatalogueItem, Customer, UtteranceResult } from "./types";
 
 let currentLang = "";
 
@@ -40,6 +40,7 @@ function json(method: string, body: unknown): RequestInit {
 export const api = {
   config: () => send<AppConfig>("/api/config"),
   bill: () => send<Bill>("/api/bill"),
+  setCustomer: (body: Partial<Customer>) => send<Bill>("/api/bill/customer", json("PATCH", body)),
   say: (text: string, context?: Record<string, unknown> | null) =>
     send<UtteranceResult>("/api/bill/utterance", json("POST", context ? { text, context } : { text })),
   setRate: (id: number, body: { unit_price?: string; gst_rate?: string; qty?: string; save_to_catalogue?: boolean }) =>

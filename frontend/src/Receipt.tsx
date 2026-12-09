@@ -12,6 +12,14 @@ export function Receipt({ bill }: { bill: Bill }) {
         <p className="text-[13px] text-ink-soft">
           Bill #{bill.id} · {bill.day_label} · {bill.time_label}
         </p>
+        {bill.customer?.name || bill.customer?.phone || bill.customer?.gstin || bill.customer?.state ? (
+          <div className="mt-2 text-[13px] text-ink-soft" data-testid="receipt-customer">
+            {bill.customer.name ? <p className="font-semibold text-ink">{bill.customer.name}</p> : null}
+            {bill.customer.phone ? <p>{bill.customer.phone}</p> : null}
+            {bill.customer.gstin ? <p>GSTIN {bill.customer.gstin}</p> : null}
+            {bill.customer.state ? <p>{bill.customer.state}</p> : null}
+          </div>
+        ) : null}
       </header>
       <ul className="mt-3 space-y-3">
         {bill.lines.map((line) => (

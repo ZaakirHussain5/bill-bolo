@@ -142,6 +142,17 @@ const en = {
   upiQr: "UPI QR",
   notPriced: "No rate",
   micBlocked: "Speaking…",
+  customer: "Customer",
+  customerOptional: "Optional",
+  addCustomer: "Add a name for the bill",
+  customerName: "Name",
+  customerPhone: "Phone",
+  customerGstin: "GSTIN",
+  customerState: "State",
+  customerStateNone: "Not set",
+  customerHint: "Saved on this bill, and printed on it.",
+  customerVoiceHint: "Or say “customer name Ramesh”.",
+  customerSaving: "Saving…",
 };
 
 export type Strings = typeof en;
@@ -238,6 +249,17 @@ const hinglish: Strings = {
   billTitle: "Abhi ka bill",
   notPriced: "Rate nahi",
   micBlocked: "Bol raha hoon…",
+  customer: "Grahak",
+  customerOptional: "Zaruri nahi",
+  addCustomer: "Bill par naam jodo",
+  customerName: "Naam",
+  customerPhone: "Phone",
+  customerGstin: "GSTIN",
+  customerState: "State",
+  customerStateNone: "Nahi diya",
+  customerHint: "Is bill par save hoga, print par bhi.",
+  customerVoiceHint: "Ya boliye “customer name Ramesh”.",
+  customerSaving: "Save ho raha hai…",
 };
 
 const hi: Strings = {
@@ -344,6 +366,17 @@ const hi: Strings = {
   upiQr: "UPI QR",
   notPriced: "रेट नहीं",
   micBlocked: "बोल रहा हूँ…",
+  customer: "ग्राहक",
+  customerOptional: "ज़रूरी नहीं",
+  addCustomer: "बिल पर नाम जोड़ें",
+  customerName: "नाम",
+  customerPhone: "फ़ोन",
+  customerGstin: "GSTIN",
+  customerState: "राज्य",
+  customerStateNone: "नहीं दिया",
+  customerHint: "इस बिल पर सेव होगा, प्रिंट पर भी।",
+  customerVoiceHint: "या बोलिए “customer name Ramesh”.",
+  customerSaving: "सेव हो रहा है…",
 };
 
 export const STRINGS: Record<Lang, Strings> = { en, hinglish, hi };

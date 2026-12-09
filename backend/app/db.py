@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import database_path
-from app.models import Base
+from app.models import COLUMN_PATCHES, Base
 from app.seed import seed_if_empty
 
 engine = None
@@ -34,8 +34,27 @@ def init_db() -> None:
 
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     Base.metadata.create_all(engine)
+    _ensure_columns(engine)
     with SessionLocal() as db:
         seed_if_empty(db)
+
+
+def _ensure_columns(bound) -> None:
+    """Add columns introduced after a database file was first created."""
+    insp = inspect(bound)
+    tables = set(insp.get_table_names())
+    missing: list[tuple[str, str, str]] = []
+    for table, column, ddl in COLUMN_PATCHES:
+        if table not in tables:
+            continue
+        have = {col["name"] for col in insp.get_columns(table)}
+        if column not in have:
+            missing.append((table, column, ddl))
+    if not missing:
+        return
+    with bound.begin() as conn:
+        for table, column, ddl in missing:
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
 
 
 def get_db():

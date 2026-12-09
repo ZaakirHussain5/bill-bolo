@@ -91,6 +91,26 @@ MESSAGES: dict[str, dict[str, str]] = {
         "hinglish": "Bill bhejne se pehle {name} ka rate daaliye.",
         "hi": "बिल भेजने से पहले {name} का रेट डालिए।",
     },
+    "customer_saved": {
+        "en": "Customer saved",
+        "hinglish": "Grahak save ho gaya",
+        "hi": "ग्राहक सेव हो गया",
+    },
+    "bad_phone": {
+        "en": "Phone needs 10 digits, starting with 6, 7, 8 or 9.",
+        "hinglish": "Phone 10 digit ka hona chahiye, 6, 7, 8 ya 9 se.",
+        "hi": "फ़ोन 10 अंक का होना चाहिए, 6, 7, 8 या 9 से।",
+    },
+    "bad_gstin": {
+        "en": "GSTIN should be 15 characters, like 29ABCDE1234F1Z5.",
+        "hinglish": "GSTIN 15 akshar ka hona chahiye, jaise 29ABCDE1234F1Z5.",
+        "hi": "GSTIN 15 अक्षर का होना चाहिए, जैसे 29ABCDE1234F1Z5।",
+    },
+    "bad_state": {
+        "en": "That is not a state or union territory.",
+        "hinglish": "Yeh koi state ya union territory nahi hai.",
+        "hi": "यह कोई राज्य या केंद्र शासित प्रदेश नहीं है।",
+    },
 }
 
 _UNIT_WORDS = {

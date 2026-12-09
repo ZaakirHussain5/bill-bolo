@@ -29,6 +29,10 @@ class Bill(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[str] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(16), default="open")
+    customer_name: Mapped[str] = mapped_column(String(160), nullable=False, default="", server_default="")
+    customer_phone: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
+    customer_gstin: Mapped[str] = mapped_column(String(15), nullable=False, default="", server_default="")
+    customer_state: Mapped[str] = mapped_column(String(80), nullable=False, default="", server_default="")
     lines: Mapped[list[BillLine]] = relationship(
         back_populates="bill",
         cascade="all, delete-orphan",
@@ -58,3 +62,13 @@ class Setting(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text, default="")
+
+
+# Columns added after the first schema. create_all covers a new database;
+# init_db applies these ALTERs when the table already exists (SQLite on disk, or Postgres).
+COLUMN_PATCHES: list[tuple[str, str, str]] = [
+    ("bills", "customer_name", "VARCHAR(160) NOT NULL DEFAULT ''"),
+    ("bills", "customer_phone", "VARCHAR(16) NOT NULL DEFAULT ''"),
+    ("bills", "customer_gstin", "VARCHAR(15) NOT NULL DEFAULT ''"),
+    ("bills", "customer_state", "VARCHAR(80) NOT NULL DEFAULT ''"),
+]

@@ -20,12 +20,20 @@ export type Breakup = {
   gross: string;
 };
 
+export type Customer = {
+  name: string;
+  phone: string;
+  gstin: string;
+  state: string;
+};
+
 export type Bill = {
   id: number;
   created_at: string;
   day_label: string;
   time_label: string;
   status: string;
+  customer: Customer;
   lines: Line[];
   taxable_total: string;
   cgst_total: string;
@@ -100,6 +108,7 @@ export type BillSummary = {
   is_active: boolean;
   item_count: number;
   names: string[];
+  customer_name: string;
   payable: string;
   payable_rupees: number;
 };

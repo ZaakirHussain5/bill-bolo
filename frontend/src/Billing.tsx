@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
+import { CustomerSection } from "./Customer";
 import { MicIcon, SendIcon } from "./icons";
 import { speechLocale, useLang } from "./i18n";
 import { rupee, speak, unitLabel } from "./speech";
@@ -373,6 +374,7 @@ function BillPanel({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3 md:px-2">
+        <CustomerSection bill={bill} onBill={onBill} onError={onError} />
         <div className="rounded-[28px] bg-white px-4 py-4 shadow-paper md:px-5" data-testid="bill-lines">
           {count === 0 ? (
             <div className="px-1 py-6 text-center md:py-12">

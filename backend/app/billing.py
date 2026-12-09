@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import upi_payee, upi_vpa
+from app.customer import apply_customer, customer_dict
 from app.i18n import t, unit_word
 from app.gst import D, money_str, price_bill, qty_str, rupee_speech
 from app.matcher import find_bill_line, match_item
@@ -160,6 +161,22 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
             return {"bill": bill, "effects": effects, "speech": speech, "action": action}
         speech = t("share")
         effects.append({"type": "share", "speech": speech})
+        return {"bill": bill, "effects": effects, "speech": speech, "action": action}
+
+    if action == "customer":
+        try:
+            apply_customer(bill, parsed.get("customer") or {})
+        except ValueError as exc:
+            speech = str(exc)
+            effects.append({"type": "customer_error", "speech": speech})
+            return {"bill": bill, "effects": effects, "speech": speech, "action": action}
+        db.flush()
+        if parsed.get("state_invalid"):
+            speech = t("bad_state")
+            effects.append({"type": "customer_error", "speech": speech})
+            return {"bill": bill, "effects": effects, "speech": speech, "action": action}
+        speech = t("customer_saved")
+        effects.append({"type": "customer", "speech": speech})
         return {"bill": bill, "effects": effects, "speech": speech, "action": action}
 
     if action == "clear":
@@ -451,6 +468,17 @@ def _clock(when: datetime) -> str:
 def whatsapp_text(bill: Bill, totals: dict) -> str:
     when = _clock(datetime.fromisoformat(bill.created_at))
     lines = [f"Bill Bolo", f"Bill #{bill.id} · {when}", ""]
+    customer = customer_dict(bill)
+    if customer["name"]:
+        lines.append(customer["name"])
+    if customer["phone"]:
+        lines.append(customer["phone"])
+    if customer["gstin"]:
+        lines.append(f"GSTIN {customer['gstin']}")
+    if customer["state"]:
+        lines.append(customer["state"])
+    if any(customer.values()):
+        lines.append("")
     for line in bill.lines:
         if not line.unit_price:
             continue
@@ -490,6 +518,7 @@ def serialize_bill(bill: Bill) -> dict:
         "day_label": f"{created.day} {created.strftime('%b %Y')}",
         "time_label": f"{hour}:{created.strftime('%M %p')}",
         "status": bill.status,
+        "customer": customer_dict(bill),
         "lines": [
             {
                 "id": line.id,
@@ -548,6 +577,7 @@ def summarize_bill(bill: Bill, active_id: int | None) -> dict:
         "is_active": bill.id == active_id,
         "item_count": len(bill.lines),
         "names": names,
+        "customer_name": bill.customer_name or "",
         "payable": money_str(totals["payable"]),
         "payable_rupees": int(totals["payable"]),
     }
@@ -565,7 +595,10 @@ def parsed_for_json(parsed: dict) -> dict:
                 "heard": entry.get("heard"),
             }
         )
-    return {"action": parsed.get("action"), "items": items}
+    out = {"action": parsed.get("action"), "items": items}
+    if parsed.get("customer"):
+        out["customer"] = parsed["customer"]
+    return out
 
 
 def slugify(name: str, db: Session) -> str:

@@ -25,6 +25,7 @@ from app.billing import (
     start_new_bill,
     summarize_bill,
 )
+from app.customer import apply_customer
 from app.config import public_config, static_dir, stt_provider
 from app.db import get_db, init_db
 from app.gst import D
@@ -74,6 +75,13 @@ class ItemIn(BaseModel):
 class NewItemOnBill(ItemIn):
     qty: str = "1"
     heard: str = ""
+
+
+class CustomerIn(BaseModel):
+    name: str | None = None
+    phone: str | None = None
+    gstin: str | None = None
+    state: str | None = None
 
 
 def _check_money(price: str, gst_rate: str, unit: str) -> str:
@@ -231,6 +239,17 @@ def create_app() -> FastAPI:
     @app.get("/api/bill")
     def current_bill(db: Session = Depends(get_db)):
         bill = get_or_create_active(db)
+        return serialize_bill(bill)
+
+    @app.patch("/api/bill/customer")
+    def update_customer(body: CustomerIn, db: Session = Depends(get_db)):
+        bill = get_or_create_active(db)
+        try:
+            apply_customer(bill, body.model_dump(exclude_unset=True))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        db.commit()
+        db.refresh(bill)
         return serialize_bill(bill)
 
     @app.post("/api/bill/utterance")
