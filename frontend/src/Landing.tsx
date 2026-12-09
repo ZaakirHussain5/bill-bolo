@@ -103,7 +103,9 @@ export function Landing() {
 
         <section className="mx-auto max-w-3xl px-5 pb-20 text-center">
           <h2 className="text-[32px] font-semibold tracking-tight">Open the counter.</h2>
-          <p className="mt-2 text-[16px] text-ink-soft">No account is required to try the demo. The catalogue is a kirana sample.</p>
+          <p className="mt-2 text-[16px] text-ink-soft">
+            Demo sign-in opens the counter without a Google account. No payment is taken. The catalogue is a kirana sample.
+          </p>
           <a href="/app" className="mt-6 inline-grid h-12 place-items-center rounded-full bg-ink px-6 text-[16px] font-semibold text-cream">
             Open Bill Bolo
           </a>

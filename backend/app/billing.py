@@ -49,33 +49,59 @@ def items_by_id(db: Session) -> dict[int, Item]:
     return {item.id: item for item in db.scalars(select(Item)).all()}
 
 
+def acting_user_id(db: Session) -> int | None:
+    from app.auth import request_user_id
+    from app.models import User
+
+    user_id = request_user_id()
+    if user_id is None or db.get(User, user_id) is None:
+        return None
+    return user_id
+
+
+def scoped_key(name: str, user_id: int | None) -> str:
+    return name if user_id is None else f"{name}:{user_id}"
+
+
+def owns(bill: Bill, user_id: int | None) -> bool:
+    if user_id is None:
+        return bill.user_id is None
+    return bill.user_id == user_id
+
+
 def get_active_bill(db: Session) -> Bill | None:
-    raw = _get_setting(db, "active_bill_id")
+    user_id = acting_user_id(db)
+    raw = _get_setting(db, scoped_key("active_bill_id", user_id))
     if not raw:
         return None
-    return db.get(Bill, int(raw))
+    bill = db.get(Bill, int(raw))
+    if bill is None or not owns(bill, user_id):
+        return None
+    return bill
 
 
 def get_or_create_active(db: Session) -> Bill:
+    user_id = acting_user_id(db)
     bill = get_active_bill(db)
     if bill is None:
-        bill = Bill(created_at=now_iso(), status="open")
+        bill = Bill(created_at=now_iso(), status="open", user_id=user_id)
         db.add(bill)
         db.flush()
-        _set_setting(db, "active_bill_id", str(bill.id))
+        _set_setting(db, scoped_key("active_bill_id", user_id), str(bill.id))
         db.commit()
         db.refresh(bill)
     return bill
 
 
 def start_new_bill(db: Session) -> Bill:
+    user_id = acting_user_id(db)
     current = get_active_bill(db)
     if current is not None and current.lines:
         current.status = "closed"
-        bill = Bill(created_at=now_iso(), status="open")
+        bill = Bill(created_at=now_iso(), status="open", user_id=user_id)
         db.add(bill)
         db.flush()
-        _set_setting(db, "active_bill_id", str(bill.id))
+        _set_setting(db, scoped_key("active_bill_id", user_id), str(bill.id))
         db.commit()
         db.refresh(bill)
         return bill
@@ -452,7 +478,7 @@ def shop_state(bill: Bill) -> str:
     session = object_session(bill)
     if session is None:
         return ""
-    row = session.get(Setting, "shop_state")
+    row = session.get(Setting, scoped_key("shop_state", bill.user_id))
     return (row.value or "") if row else ""
 
 
@@ -777,7 +803,7 @@ def set_adjustments(
             if matched is None:
                 raise ValueError(t("bad_state"))
             raw = matched
-        _set_setting(db, "shop_state", raw)
+        _set_setting(db, scoped_key("shop_state", acting_user_id(db)), raw)
 
 
 def set_line_rate(

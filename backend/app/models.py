@@ -23,12 +23,25 @@ class Item(Base):
     active: Mapped[int] = mapped_column(Integer, default=1)
 
 
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    google_sub: Mapped[str | None] = mapped_column(String(80), unique=True, nullable=True)
+    email: Mapped[str] = mapped_column(String(200), unique=True)
+    name: Mapped[str] = mapped_column(String(160), default="")
+    picture: Mapped[str] = mapped_column(Text, default="")
+    plan: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    created_at: Mapped[str] = mapped_column(String(40))
+
+
 class Bill(Base):
     __tablename__ = "bills"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[str] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(16), default="open")
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     customer_name: Mapped[str] = mapped_column(String(160), nullable=False, default="", server_default="")
     customer_phone: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
     customer_gstin: Mapped[str] = mapped_column(String(15), nullable=False, default="", server_default="")
@@ -83,4 +96,5 @@ COLUMN_PATCHES: list[tuple[str, str, str]] = [
     ("bills", "tax_split", "VARCHAR(16) NOT NULL DEFAULT 'auto'"),
     ("bill_lines", "discount_kind", "VARCHAR(16) NOT NULL DEFAULT ''"),
     ("bill_lines", "discount_value", "VARCHAR(32) NOT NULL DEFAULT '0'"),
+    ("bills", "user_id", "INTEGER"),
 ]

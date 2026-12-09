@@ -79,8 +79,43 @@ Docker Compose reads a `.env` file in this directory (see `.env.example`) and in
 | `SARVAM_MODE` / `SARVAM_LANGUAGE` | optional | per language (see above) | Override Saaras v4 `mode` (`transcribe`, `translit`, `codemix`, …) and `language_code` (`en-IN`, `hi-IN`, `unknown`). |
 | `UPI_VPA` | optional | `billbolo@upi` | Payee VPA in `upi://pay`. Amount is the rounded payable. Replace with the shop’s VPA. |
 | `UPI_PAYEE_NAME` | optional | `Bill Bolo` | Payee name (`pn`) on the UPI URI. |
-| `DATABASE_PATH` | optional | `/data/billbolo.db` in Docker, `data/billbolo.db` locally | SQLite file. The Docker volume keeps it across restarts. |
+| `DATABASE_PATH` | optional | `/data/billbolo.db` in Docker, `data/billbolo.db` locally | SQLite file, used when `DATABASE_URL` is unset. The Docker volume keeps it across restarts. On Vercel this is `/tmp/billbolo.db` and it is wiped on a cold start. |
+| `DATABASE_URL` | optional | empty | Postgres URL. `postgres://` and `postgresql://` are loaded with psycopg (`postgresql+psycopg://`). When this is set, SQLite is not used. This repo does not provision a database. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | empty | Google sign-in. If either is missing, the Google button is hidden and demo sign-in is offered. |
+| `GOOGLE_REDIRECT_URI` | optional | `{public origin}/api/auth/google/callback` | Override only if the app cannot see its own public origin. |
+| `SESSION_SECRET` | optional | a fixed demo value | HMAC key for the session cookie. Set a long random string before a public deploy. The demo default is not a secret. |
 | `STATIC_DIR` | optional | `/app/static` in Docker | Built frontend. FastAPI serves it on the same port as `/api`. |
+
+## Google sign-in
+
+The counter at `/app` asks for a sign-in, then a plan, then the bill. Plans are **Free** and **Pro**. The screen says that no payment is taken. Both plans open the same demo. Nothing is charged and no payment provider is called.
+
+Without `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, the Google button is hidden. **Demo sign-in** creates a local shop named Demo shop. It does not talk to Google.
+
+What to create in Google Cloud Console, when you want the real button:
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or pick a project.
+2. **APIs & Services → OAuth consent screen**. User type **External**. App name `Bill Bolo`. Add a support email. Scopes are the default non-sensitive ones: `openid`, `email`, `profile`. While the app is in **Testing**, add the Google accounts that should be allowed to sign in.
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID → Web application**.
+4. **Authorized JavaScript origins**
+   - `http://localhost:8080`
+   - `https://bill-bolo.vercel.app`
+   - the preview origin Vercel gives this pull request, `https://<name>.vercel.app`
+5. **Authorized redirect URIs** (the path is fixed)
+   - `http://localhost:8080/api/auth/google/callback`
+   - `https://bill-bolo.vercel.app/api/auth/google/callback`
+   - `https://<preview>.vercel.app/api/auth/google/callback`
+6. Copy the client id and client secret into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on Vercel (and in a local `.env`). Do not commit them.
+7. Set `SESSION_SECRET` to a long random string on Vercel. If it is empty, the cookie is signed with a fixed demo value that anyone can read in this repository.
+8. Set `GOOGLE_REDIRECT_URI` only if the host the app sees is not the public one. Otherwise leave it empty. The app builds the redirect as `{origin}/api/auth/google/callback`, using `X-Forwarded-Proto` and `X-Forwarded-Host` when a proxy sends them.
+
+After the first Google sign-in the plan screen is shown. Pick Free or Pro. The choice is stored on the user row. Sign out is in the counter header.
+
+Bills and the layout text are kept per signed-in user. The catalogue stays shared. With no cookie, the API still serves one anonymous shop, which is what the tests use.
+
+## Database
+
+SQLite is the default. On Vercel the file is `/tmp/billbolo.db` and a cold start creates it again, so bills and sign-ins disappear. Set `DATABASE_URL` to a Postgres URL you already have (for example a Neon or Supabase free database) and the app uses that instead. `postgres://` and `postgresql://` are rewritten to `postgresql+psycopg://`. This change does not create the database.
 
 ## Architecture
 
@@ -119,7 +154,7 @@ flowchart LR
 
 ## Deploying to Vercel
 
-The repo also deploys to Vercel as-is (this does not change `docker compose up`). `vercel.json` builds the Vite app from `frontend/` as static files and routes `/api/*` to `api/index.py`, which loads the same FastAPI app on Vercel's Python runtime. Root `requirements.txt` mirrors `backend/requirements.txt` for the function. No env vars are needed (browser speech-to-text, rule parser). On Vercel, SQLite lives in `/tmp` and is re-seeded on each cold start, so saved bills and catalogue edits are temporary; the first request after idle can take a few seconds.
+The repo also deploys to Vercel as-is (this does not change `docker compose up`). `vercel.json` builds the Vite app from `frontend/` as static files and routes `/api/*` to `api/index.py`, which loads the same FastAPI app on Vercel's Python runtime. Root `requirements.txt` mirrors `backend/requirements.txt` for the function. No env vars are needed (browser speech-to-text, rule parser). On Vercel, SQLite lives in `/tmp` and is re-seeded on each cold start, so saved bills and catalogue edits are temporary, unless `DATABASE_URL` points at Postgres. The first request after idle can take a few seconds.
 
 ## Matching and disambiguation
 

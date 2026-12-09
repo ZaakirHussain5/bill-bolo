@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from decimal import Decimal
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -14,7 +16,22 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth import (
+    COOKIE,
+    STATE_COOKIE,
+    exchange_google_code,
+    google_auth_url,
+    google_enabled,
+    read_session,
+    sign_session,
+    upsert_google_user,
+    user_public,
+)
+from app.auth import cookie_from_scope as _cookie_from_scope
+from app.auth import get_or_create_demo
+from app.auth import reset_request_user, set_request_user
 from app.billing import (
+    acting_user_id,
     add_known,
     apply_parsed,
     create_catalogue_item,
@@ -22,6 +39,8 @@ from app.billing import (
     get_or_create_active,
     parsed_for_json,
     serialize_bill,
+    owns,
+    scoped_key,
     set_adjustments,
     set_line_rate,
     start_new_bill,
@@ -90,6 +109,10 @@ class NewItemOnBill(ItemIn):
     heard: str = ""
 
 
+class PlanIn(BaseModel):
+    plan: str
+
+
 class CustomerIn(BaseModel):
     name: str | None = None
     phone: str | None = None
@@ -134,6 +157,23 @@ def _item_dict(item: Item) -> dict:
     }
 
 
+class UserMiddleware:
+    """Read the session cookie into a context var for this request. The value is an id, not a secret."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        token = set_request_user(read_session(_cookie_from_scope(scope, COOKIE)))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            reset_request_user(token)
+
+
 class LanguageMiddleware:
     """Pick the reply language per request from X-Bill-Lang or ?lang=."""
 
@@ -166,6 +206,7 @@ def create_app() -> FastAPI:
     init_db()
     app = FastAPI(title="Bill Bolo", version="1.0.0")
     app.add_middleware(LanguageMiddleware)
+    app.add_middleware(UserMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -179,7 +220,95 @@ def create_app() -> FastAPI:
 
     @app.get("/api/config")
     def config():
-        return public_config()
+        body = public_config()
+        body["google_signin"] = google_enabled()
+        return body
+
+    def _set_session(response: Response, request: Request, user_id: int) -> None:
+        response.set_cookie(
+            COOKIE,
+            sign_session(user_id),
+            httponly=True,
+            samesite="lax",
+            max_age=60 * 60 * 24 * 30,
+            path="/",
+            secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").startswith("https"),
+        )
+
+    @app.get("/api/auth/config")
+    def auth_config():
+        return {"google": google_enabled(), "demo": True}
+
+    @app.get("/api/auth/me")
+    def auth_me(db: Session = Depends(get_db)):
+        from app.models import User
+
+        user_id = acting_user_id(db)
+        if user_id is None:
+            raise HTTPException(401, "Sign in required")
+        user = db.get(User, user_id)
+        if user is None:
+            raise HTTPException(401, "Sign in required")
+        return user_public(user)
+
+    @app.post("/api/auth/demo")
+    def auth_demo(request: Request, response: Response, db: Session = Depends(get_db)):
+        from app.billing import now_iso
+
+        user = get_or_create_demo(db, now_iso())
+        db.commit()
+        _set_session(response, request, user.id)
+        return user_public(user)
+
+    @app.post("/api/auth/plan")
+    def auth_plan(body: PlanIn, db: Session = Depends(get_db)):
+        from app.models import User
+
+        user_id = acting_user_id(db)
+        if user_id is None:
+            raise HTTPException(401, "Sign in required")
+        if body.plan not in {"free", "pro"}:
+            raise HTTPException(400, "Plan must be free or pro")
+        user = db.get(User, user_id)
+        if user is None:
+            raise HTTPException(401, "Sign in required")
+        user.plan = body.plan
+        db.commit()
+        return user_public(user)
+
+    @app.post("/api/auth/logout")
+    def auth_logout(response: Response):
+        response.delete_cookie(COOKIE, path="/")
+        return {"ok": True}
+
+    @app.get("/api/auth/google")
+    def auth_google(request: Request):
+        if not google_enabled():
+            raise HTTPException(404, "Google sign-in is not configured on this server.")
+        state = secrets.token_urlsafe(24)
+        response = RedirectResponse(google_auth_url(request, state), status_code=302)
+        response.set_cookie(STATE_COOKIE, state, httponly=True, samesite="lax", max_age=600, path="/")
+        return response
+
+    @app.get("/api/auth/google/callback")
+    def auth_google_callback(request: Request, db: Session = Depends(get_db), code: str = "", state: str = ""):
+        if not google_enabled():
+            raise HTTPException(404, "Google sign-in is not configured on this server.")
+        expected = request.cookies.get(STATE_COOKIE, "")
+        if not state or not expected or not secrets.compare_digest(state, expected):
+            raise HTTPException(400, "Google sign-in could not be confirmed. Start it again.")
+        try:
+            profile = exchange_google_code(request, code)
+            from app.billing import now_iso
+
+            user = upsert_google_user(db, profile, now_iso())
+            db.commit()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, "Google sign-in did not complete.") from exc
+        response = RedirectResponse("/app", status_code=302)
+        _set_session(response, request, user.id)
+        response.delete_cookie(STATE_COOKIE, path="/")
+        return response
 
     @app.get("/api/catalogue")
     def list_catalogue(db: Session = Depends(get_db)):
@@ -253,7 +382,7 @@ def create_app() -> FastAPI:
     def get_layout(db: Session = Depends(get_db)):
         from app.models import Setting
 
-        row = db.get(Setting, "layout")
+        row = db.get(Setting, scoped_key("layout", acting_user_id(db)))
         return loads_layout(row.value if row else None)
 
     @app.put("/api/settings/layout")
@@ -264,7 +393,7 @@ def create_app() -> FastAPI:
             stored = dumps_layout(body)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        _set_setting(db, "layout", stored)
+        _set_setting(db, scoped_key("layout", acting_user_id(db)), stored)
         db.commit()
         return loads_layout(stored)
 
@@ -414,10 +543,11 @@ def create_app() -> FastAPI:
     def list_bills(db: Session = Depends(get_db)):
         active = get_active_bill(db)
         active_id = active.id if active else None
+        user_id = acting_user_id(db)
         rows = db.scalars(select(Bill).order_by(Bill.id.desc())).all()
         out = []
         for bill in rows:
-            if not bill.lines:
+            if not bill.lines or not owns(bill, user_id):
                 continue
             out.append(summarize_bill(bill, active_id))
         return out
@@ -425,7 +555,7 @@ def create_app() -> FastAPI:
     @app.get("/api/bills/{bill_id}")
     def get_bill(bill_id: int, db: Session = Depends(get_db)):
         bill = db.get(Bill, bill_id)
-        if bill is None:
+        if bill is None or not owns(bill, acting_user_id(db)):
             raise HTTPException(404, "Bill not found")
         return serialize_bill(bill)
 
@@ -433,11 +563,12 @@ def create_app() -> FastAPI:
     def reopen(bill_id: int, db: Session = Depends(get_db)):
         from app.billing import _set_setting
 
+        user_id = acting_user_id(db)
         bill = db.get(Bill, bill_id)
-        if bill is None:
+        if bill is None or not owns(bill, user_id):
             raise HTTPException(404, "Bill not found")
         bill.status = "open"
-        _set_setting(db, "active_bill_id", str(bill.id))
+        _set_setting(db, scoped_key("active_bill_id", user_id), str(bill.id))
         db.commit()
         db.refresh(bill)
         return serialize_bill(bill)

@@ -2,6 +2,8 @@
 
 Vercel's filesystem is read-only except /tmp, so the SQLite database is
 created and seeded there on cold start. Data is ephemeral on Vercel.
+
+If DATABASE_URL is set (Postgres), that is used instead and this path is ignored.
 """
 
 import os

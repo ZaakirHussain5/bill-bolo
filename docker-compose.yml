@@ -33,6 +33,11 @@ services:
       UPI_VPA: ${UPI_VPA:-billbolo@upi}
       UPI_PAYEE_NAME: ${UPI_PAYEE_NAME:-Bill Bolo}
       DATABASE_PATH: /data/billbolo.db
+      DATABASE_URL: ${DATABASE_URL:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
       STATIC_DIR: /app/static
     volumes:
       - webdist:/app/static:ro

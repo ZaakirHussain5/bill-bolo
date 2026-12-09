@@ -183,6 +183,17 @@ export function App() {
               </button>
             </div>
           ) : null}
+          <button
+            type="button"
+            onClick={() => {
+              void api.logout().finally(() => {
+                window.location.href = "/app";
+              });
+            }}
+            className="h-11 shrink-0 rounded-full px-3 text-[14px] font-semibold text-ink-soft"
+          >
+            {t.signOut}
+          </button>
         </header>
         <div className="px-4 pb-2 md:mx-auto md:flex md:w-full md:max-w-[1280px] md:justify-end md:px-6 lg:hidden">
           <div className="md:w-[340px]">

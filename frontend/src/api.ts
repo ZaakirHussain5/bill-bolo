@@ -40,6 +40,18 @@ function json(method: string, body: unknown): RequestInit {
 
 export const api = {
   config: () => send<AppConfig>("/api/config"),
+  authConfig: () => send<{ google: boolean; demo: boolean }>("/api/auth/config"),
+  me: () => send<{ id: number; email: string; name: string; picture: string; plan: string; demo: boolean }>("/api/auth/me"),
+  demoSignIn: () =>
+    send<{ id: number; email: string; name: string; picture: string; plan: string; demo: boolean }>("/api/auth/demo", {
+      method: "POST",
+    }),
+  choosePlan: (plan: "free" | "pro") =>
+    send<{ id: number; email: string; name: string; picture: string; plan: string; demo: boolean }>(
+      "/api/auth/plan",
+      json("POST", { plan }),
+    ),
+  logout: () => send<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   layout: () => send<Omit<LayoutSettings, "logoDataUrl">>("/api/settings/layout"),
   saveLayout: (body: Omit<LayoutSettings, "logoDataUrl">) =>
     send<Omit<LayoutSettings, "logoDataUrl">>("/api/settings/layout", json("PUT", body)),

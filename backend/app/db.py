@@ -11,26 +11,49 @@ engine = None
 SessionLocal: sessionmaker[Session] | None = None
 
 
+def normalize_database_url(url: str) -> str:
+    """Turn a libpq URL into the SQLAlchemy psycopg driver URL. Empty stays empty."""
+    url = (url or "").strip()
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
+def database_url() -> str:
+    """Postgres when DATABASE_URL is set, otherwise the SQLite file."""
+    from app.config import env
+
+    configured = normalize_database_url(env("DATABASE_URL"))
+    if configured:
+        return configured
+    return f"sqlite:///{database_path()}"
+
+
 def init_db() -> None:
     global engine, SessionLocal
     if engine is not None:
         engine.dispose()
-    path = database_path()
-    parent = path.rsplit("/", 1)[0] if "/" in path else ""
-    if parent:
-        import os
+    url = database_url()
+    kwargs: dict = {}
+    if url.startswith("sqlite"):
+        path = url.removeprefix("sqlite:///")
+        parent = path.rsplit("/", 1)[0] if "/" in path else ""
+        if parent:
+            import os
 
-        os.makedirs(parent, exist_ok=True)
-    engine = create_engine(
-        f"sqlite:///{path}",
-        connect_args={"check_same_thread": False},
-    )
+            os.makedirs(parent, exist_ok=True)
+        kwargs["connect_args"] = {"check_same_thread": False}
+    engine = create_engine(url, **kwargs)
 
-    @event.listens_for(engine, "connect")
-    def _pragmas(conn, _record):  # noqa: ARG001
-        cursor = conn.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
+    if url.startswith("sqlite"):
+
+        @event.listens_for(engine, "connect")
+        def _pragmas(conn, _record):  # noqa: ARG001
+            cursor = conn.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
 
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     Base.metadata.create_all(engine)
