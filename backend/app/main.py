@@ -21,6 +21,7 @@ from app.billing import (
     get_or_create_active,
     parsed_for_json,
     serialize_bill,
+    set_adjustments,
     set_line_rate,
     start_new_bill,
     summarize_bill,
@@ -53,6 +54,16 @@ class LineRateIn(BaseModel):
     gst_rate: str | None = None
     qty: str | None = None
     save_to_catalogue: bool = False
+    discount_kind: str | None = None
+    discount_value: str | None = None
+
+
+class AdjustIn(BaseModel):
+    discount_kind: str | None = None
+    discount_value: str | None = None
+    gst_mode: str | None = None
+    tax_split: str | None = None
+    shop_state: str | None = None
 
 
 class ChooseIn(BaseModel):
@@ -241,6 +252,25 @@ def create_app() -> FastAPI:
         bill = get_or_create_active(db)
         return serialize_bill(bill)
 
+    @app.patch("/api/bill/adjustments")
+    def update_adjustments(body: AdjustIn, db: Session = Depends(get_db)):
+        bill = get_or_create_active(db)
+        try:
+            set_adjustments(
+                db,
+                bill,
+                discount_kind=body.discount_kind,
+                discount_value=body.discount_value,
+                gst_mode=body.gst_mode,
+                tax_split=body.tax_split,
+                shop_state_name=body.shop_state,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        db.commit()
+        db.refresh(bill)
+        return serialize_bill(bill)
+
     @app.patch("/api/bill/customer")
     def update_customer(body: CustomerIn, db: Session = Depends(get_db)):
         bill = get_or_create_active(db)
@@ -336,6 +366,8 @@ def create_app() -> FastAPI:
             gst_rate=body.gst_rate,
             qty=body.qty,
             save_to_catalogue=body.save_to_catalogue,
+            discount_kind=body.discount_kind,
+            discount_value=body.discount_value,
         )
         return serialize_bill(bill)
 

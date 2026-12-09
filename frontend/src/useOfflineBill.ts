@@ -6,8 +6,22 @@ import type { Bill } from "./types";
 async function applyOp(op: SyncOp): Promise<void> {
   if (op.op === "customer") await api.setCustomer(op.customer);
   else if (op.op === "delete") await api.removeLine(op.id);
-  else if (op.op === "patch") await api.setRate(op.id, { qty: op.qty, unit_price: op.unit_price });
-  else await api.choose({ item_id: op.item_id, qty: op.qty, unit: op.unit, heard: op.heard });
+  else if (op.op === "patch") {
+    await api.setRate(op.id, {
+      qty: op.qty,
+      unit_price: op.unit_price,
+      discount_kind: op.discount_kind,
+      discount_value: op.discount_value,
+    });
+  } else if (op.op === "adjust") {
+    await api.setAdjustments({
+      discount_kind: op.discount_kind,
+      discount_value: op.discount_value,
+      gst_mode: op.gst_mode,
+      tax_split: op.tax_split,
+      shop_state: op.shop_state,
+    });
+  } else await api.choose({ item_id: op.item_id, qty: op.qty, unit: op.unit, heard: op.heard });
 }
 
 /**

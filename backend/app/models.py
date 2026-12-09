@@ -33,6 +33,10 @@ class Bill(Base):
     customer_phone: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
     customer_gstin: Mapped[str] = mapped_column(String(15), nullable=False, default="", server_default="")
     customer_state: Mapped[str] = mapped_column(String(80), nullable=False, default="", server_default="")
+    discount_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
+    discount_value: Mapped[str] = mapped_column(String(32), nullable=False, default="0", server_default="0")
+    gst_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="inclusive", server_default="inclusive")
+    tax_split: Mapped[str] = mapped_column(String(16), nullable=False, default="auto", server_default="auto")
     lines: Mapped[list[BillLine]] = relationship(
         back_populates="bill",
         cascade="all, delete-orphan",
@@ -53,6 +57,8 @@ class BillLine(Base):
     unit_price: Mapped[str] = mapped_column(String(32))
     gst_rate: Mapped[str] = mapped_column(String(8))
     heard: Mapped[str] = mapped_column(Text, default="")
+    discount_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
+    discount_value: Mapped[str] = mapped_column(String(32), nullable=False, default="0", server_default="0")
     position: Mapped[int] = mapped_column(Integer, default=0)
     bill: Mapped[Bill] = relationship(back_populates="lines")
 
@@ -71,4 +77,10 @@ COLUMN_PATCHES: list[tuple[str, str, str]] = [
     ("bills", "customer_phone", "VARCHAR(16) NOT NULL DEFAULT ''"),
     ("bills", "customer_gstin", "VARCHAR(15) NOT NULL DEFAULT ''"),
     ("bills", "customer_state", "VARCHAR(80) NOT NULL DEFAULT ''"),
+    ("bills", "discount_kind", "VARCHAR(16) NOT NULL DEFAULT ''"),
+    ("bills", "discount_value", "VARCHAR(32) NOT NULL DEFAULT '0'"),
+    ("bills", "gst_mode", "VARCHAR(16) NOT NULL DEFAULT 'inclusive'"),
+    ("bills", "tax_split", "VARCHAR(16) NOT NULL DEFAULT 'auto'"),
+    ("bill_lines", "discount_kind", "VARCHAR(16) NOT NULL DEFAULT ''"),
+    ("bill_lines", "discount_value", "VARCHAR(32) NOT NULL DEFAULT '0'"),
 ]

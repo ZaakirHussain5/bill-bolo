@@ -2,6 +2,15 @@ import type { Bill } from "./types";
 import { useLang } from "./i18n";
 import { rupee, unitLabel } from "./speech";
 
+function ReceiptRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between text-ink-soft">
+      <dt>{label}</dt>
+      <dd className="tabular">{value}</dd>
+    </div>
+  );
+}
+
 export function Receipt({ bill }: { bill: Bill }) {
   const { t } = useLang();
   return (
@@ -38,28 +47,26 @@ export function Receipt({ bill }: { bill: Bill }) {
         ))}
       </ul>
       <dl className="mt-3 space-y-1 text-[13px]">
-        <div className="flex justify-between text-ink-soft">
-          <dt>Taxable</dt>
-          <dd className="tabular">{rupee(bill.taxable_total, true)}</dd>
-        </div>
-        {bill.breakup.map((row) => (
-          <div key={row.rate} className="flex justify-between text-ink-soft">
-            <dt>GST {row.rate}% · CGST / SGST</dt>
-            <dd className="tabular">
-              {rupee(row.cgst, true)} / {rupee(row.sgst, true)}
-            </dd>
-          </div>
-        ))}
-        <div className="flex justify-between text-ink-soft">
-          <dt>Round off</dt>
-          <dd className="tabular">{rupee(bill.round_off, true)}</dd>
-        </div>
+        <ReceiptRow label={t.subtotal} value={rupee(bill.subtotal, true)} />
+        <ReceiptRow label={t.discount} value={rupee(bill.discount_total, true)} />
+        <ReceiptRow label={t.taxableValue} value={rupee(bill.taxable_total, true)} />
+        {bill.tax_split_applied === "igst" ? (
+          <ReceiptRow label={t.igst} value={rupee(bill.igst_total, true)} />
+        ) : (
+          <>
+            <ReceiptRow label={t.cgst} value={rupee(bill.cgst_total, true)} />
+            <ReceiptRow label={t.sgst} value={rupee(bill.sgst_total, true)} />
+          </>
+        )}
+        <ReceiptRow label={t.roundOff} value={rupee(bill.round_off, true)} />
         <div className="flex items-baseline justify-between border-t border-ink/15 pt-2 text-[18px] font-semibold">
-          <dt>{t.totalWord}</dt>
+          <dt>{t.grandTotal}</dt>
           <dd className="tabular">{rupee(bill.payable_rupees)}</dd>
         </div>
       </dl>
-      <p className="mt-3 text-center text-[11px] text-ink-soft">{t.gstNote}</p>
+      <p className="mt-3 text-center text-[11px] text-ink-soft">
+        {bill.gst_mode === "exclusive" ? t.gstNoteExclusive : bill.tax_split_applied === "igst" ? t.gstNoteIgst : t.gstNote}
+      </p>
     </article>
   );
 }

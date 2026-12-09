@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
+import { Adjustments } from "./Adjustments";
 import { CustomerSection } from "./Customer";
 import { FallbackPanel, type VoiceFailure } from "./Fallback";
 import { MicIcon, SendIcon } from "./icons";
-import { isNetworkError, readCatalogue, withCustomer, withItem, withPrice, withQty, withoutLine, writeCatalogue } from "./offline";
+import { isNetworkError, readCatalogue, withAdjust, withCustomer, withItem, withLineDiscount, withPrice, withQty, withoutLine, writeCatalogue } from "./offline";
 import { speechLocale, useLang } from "./i18n";
 import { rupee, speak, unitLabel } from "./speech";
 import type { AppConfig, Bill, CatalogueItem, Effect, Line } from "./types";
@@ -220,6 +221,28 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     }
   }
 
+  async function saveAdjust(patch: Parameters<typeof api.setAdjustments>[0]) {
+    try {
+      await draft.commit(
+        () => api.setAdjustments(patch),
+        (current) => withAdjust(current, patch),
+      );
+    } catch (error) {
+      onError(error instanceof Error ? error.message : t.saveFailed);
+    }
+  }
+
+  async function lineDiscount(id: number, kind: string, value: string) {
+    try {
+      await draft.commit(
+        () => api.setRate(id, { discount_kind: kind, discount_value: value }),
+        (current) => withLineDiscount(current, id, kind, value),
+      );
+    } catch (error) {
+      onError(error instanceof Error ? error.message : t.saveFailed);
+    }
+  }
+
   async function saveCustomer(next: Bill["customer"]) {
     await draft.commit(
       () => api.setCustomer(next),
@@ -257,6 +280,8 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           onRemove={remove}
           onQty={changeQty}
           onPrice={changePrice}
+          onLineDiscount={lineDiscount}
+          onAdjust={saveAdjust}
           onCustomer={saveCustomer}
           onBill={onBill}
           onError={onError}
@@ -466,6 +491,8 @@ function BillPanel({
   onRemove,
   onQty,
   onPrice,
+  onLineDiscount,
+  onAdjust,
   onCustomer,
   onBill,
   onError,
@@ -478,6 +505,8 @@ function BillPanel({
   onRemove: (id: number) => void;
   onQty: (id: number, qty: string) => void;
   onPrice: (id: number, price: string) => void;
+  onLineDiscount: (id: number, kind: string, value: string) => void;
+  onAdjust: (patch: Parameters<typeof api.setAdjustments>[0]) => Promise<void>;
   onCustomer: (next: Bill["customer"]) => Promise<void>;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
@@ -546,19 +575,31 @@ function BillPanel({
                     onRemove={onRemove}
                     onQty={onQty}
                     onPrice={onPrice}
+                    onLineDiscount={onLineDiscount}
                     onBill={onBill}
                     onError={onError}
                   />
                 ))}
               </ul>
               {!pending ? (
-                <div className="mt-2 space-y-1 border-t border-dashed border-ink/15 pt-3 text-[13px] text-ink-soft">
-                  {offline ? <p>{t.taxWhenOnline}</p> : null}
-                  <Row label="Taxable" value={rupee(bill.taxable_total, true)} />
-                  {bill.breakup.map((row) => (
-                    <Row key={row.rate} label={`GST ${row.rate}% · CGST / SGST`} value={`${rupee(row.cgst, true)} / ${rupee(row.sgst, true)}`} />
-                  ))}
-                  <Row label="Round off" value={rupee(bill.round_off, true)} />
+                <div className="mt-3 text-[13px] text-ink-soft">
+                  <Adjustments bill={bill} onSave={onAdjust} />
+                  <div className="mt-3 space-y-1 border-t border-dashed border-ink/15 pt-3">
+                    {offline ? <p>{t.taxWhenOnline}</p> : null}
+                    <Row label={t.subtotal} value={rupee(bill.subtotal, true)} />
+                    <Row label={t.discount} value={rupee(bill.discount_total, true)} />
+                    <Row label={t.taxableValue} value={rupee(bill.taxable_total, true)} />
+                    {bill.tax_split_applied === "igst" ? (
+                      <Row label={t.igst} value={rupee(bill.igst_total, true)} />
+                    ) : (
+                      <>
+                        <Row label={t.cgst} value={rupee(bill.cgst_total, true)} />
+                        <Row label={t.sgst} value={rupee(bill.sgst_total, true)} />
+                      </>
+                    )}
+                    <Row label={t.roundOff} value={rupee(bill.round_off, true)} />
+                    <Row label={t.grandTotal} value={rupee(bill.payable_rupees)} />
+                  </div>
                 </div>
               ) : null}
             </>
@@ -611,6 +652,7 @@ function BillLineRow({
   onRemove,
   onQty,
   onPrice,
+  onLineDiscount,
   onBill,
   onError,
 }: {
@@ -619,6 +661,7 @@ function BillLineRow({
   onRemove: (id: number) => void;
   onQty: (id: number, qty: string) => void;
   onPrice: (id: number, price: string) => void;
+  onLineDiscount: (id: number, kind: string, value: string) => void;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
 }) {
@@ -777,7 +820,7 @@ function BillLineRow({
               </label>
             </div>
           ) : (
-            <p className="text-[13px] text-ink-soft">
+            <div className="text-[13px] text-ink-soft">
               {unitLabel(line.unit)} ·{" "}
               {editingPrice ? (
                 <input
@@ -806,7 +849,8 @@ function BillLineRow({
                 </button>
               )}{" "}
               · GST {line.gst_rate}%
-            </p>
+              <LineDiscount line={line} onLineDiscount={onLineDiscount} />
+            </div>
           )}
         </div>
         <button
@@ -819,6 +863,39 @@ function BillLineRow({
         </button>
       </div>
     </li>
+  );
+}
+
+function LineDiscount({
+  line,
+  onLineDiscount,
+}: {
+  line: Line;
+  onLineDiscount: (id: number, kind: string, value: string) => void;
+}) {
+  const { t } = useLang();
+  const [value, setValue] = useState(line.discount_kind === "percent" ? line.discount_value : "");
+  useEffect(() => {
+    setValue(line.discount_kind === "percent" ? line.discount_value : "");
+  }, [line.discount_kind, line.discount_value]);
+  return (
+    <label className="ml-2 inline-flex items-center gap-1 align-middle">
+      <span className="sr-only">{t.lineDiscount}</span>
+      <input
+        inputMode="decimal"
+        value={value}
+        placeholder="%"
+        aria-label={`${t.lineDiscount} ${line.name}`}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={() => {
+          const trimmed = value.trim();
+          const current = line.discount_kind === "percent" ? line.discount_value : "";
+          if (trimmed === current) return;
+          onLineDiscount(line.id, trimmed ? "percent" : "", trimmed || "0");
+        }}
+        className="h-8 w-14 rounded-lg border border-ink/15 bg-white px-2 text-[16px] tabular text-ink outline-none"
+      />
+    </label>
   );
 }
 

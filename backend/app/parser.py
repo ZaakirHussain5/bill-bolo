@@ -401,6 +401,41 @@ def parse_chunk(original_chunk: str) -> dict | None:
     return {"name": name, "qty": qty, "unit": unit, "heard": heard, "qty_given": qty_given}
 
 
+def parse_discount(text: str) -> dict | None:
+    """A bill-level discount, said on its own. A sale with a unit is left to the item parser."""
+    prepared = (text or "").replace("%", " percent ").replace("％", " percent ")
+    roman = for_parse(prepared)
+    if not roman or not re.search(r"\b(discount|chhoot|chhut|chhhoot|off)\b", roman):
+        return None
+    if re.search(r"\b(kilo|kg|gram|litre|liter|packet|piece|darjan|dozen)\b", roman):
+        return None
+    if re.search(r"\b(hatao|hata do|hatado|remove|delete|mat|no discount|zero discount)\b", roman):
+        return {"action": "discount", "discount": {"kind": "", "value": "0"}, "items": []}
+
+    def amount_of(token: str) -> str | None:
+        if re.fullmatch(r"\d+(?:\.\d+)?", token):
+            return token
+        number = NUMBER_WORDS.get(token)
+        if number is None:
+            return None
+        rendered = format(number, "f")
+        if "." in rendered:
+            rendered = rendered.rstrip("0").rstrip(".")
+        return rendered or None
+
+    percent = re.search(r"\b(?P<num>\d+(?:\.\d+)?|[a-z]+)\s+(?:percent|pratishat|percentage)\b", roman)
+    if percent:
+        value = amount_of(percent.group("num"))
+        if value is not None:
+            return {"action": "discount", "discount": {"kind": "percent", "value": value}, "items": []}
+    flat = re.search(r"\b(?P<num>\d+(?:\.\d+)?|[a-z]+)\s+(?:rupaye|rupay|rupee|rupees|rs|rupye)\b", roman)
+    if flat:
+        value = amount_of(flat.group("num"))
+        if value is not None:
+            return {"action": "discount", "discount": {"kind": "flat", "value": value}, "items": []}
+    return None
+
+
 def parse_customer(text: str) -> dict | None:
     """A customer detail, when the utterance is clearly about the buyer and not a sale.
 
@@ -499,6 +534,9 @@ def parse(text: str) -> dict:
     raw = (text or "").strip()
     if not raw:
         return {"action": "add", "items": []}
+    discount = parse_discount(raw)
+    if discount:
+        return discount
     customer = parse_customer(raw)
     if customer:
         return customer

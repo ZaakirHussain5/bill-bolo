@@ -10,8 +10,16 @@ export const BOOT_OFFLINE_KEY = "billbolo.boot-offline";
 export type SyncOp =
   | { op: "customer"; customer: Customer }
   | { op: "delete"; id: number }
-  | { op: "patch"; id: number; qty?: string; unit_price?: string }
-  | { op: "choose"; item_id: number; qty: string; unit: string | null; heard: string };
+  | { op: "patch"; id: number; qty?: string; unit_price?: string; discount_kind?: string; discount_value?: string }
+  | { op: "choose"; item_id: number; qty: string; unit: string | null; heard: string }
+  | {
+      op: "adjust";
+      discount_kind: string;
+      discount_value: string;
+      gst_mode: string;
+      tax_split: string;
+      shop_state: string;
+    };
 
 const emptyCustomer: Customer = { name: "", phone: "", gstin: "", state: "" };
 
@@ -106,18 +114,38 @@ export function writeCatalogue(items: CatalogueItem[]): void {
   }
 }
 
+function lineNet(qty: string, price: string, kind: string, value: string): number {
+  const base = num(money(num(qty) * num(price)));
+  if (kind === "percent") return Math.max(0, num(money(base * (1 - num(value) / 100))));
+  if (kind === "flat") return Math.max(0, num(money(base - num(value))));
+  return base;
+}
+
 function retotal(bill: Bill): Bill {
   const lines = bill.lines.map((line) => ({
     ...line,
-    gross: line.unit_price ? money(num(line.qty) * num(line.unit_price)) : null,
+    gross: line.unit_price
+      ? money(lineNet(line.qty, line.unit_price, line.discount_kind || "", line.discount_value || "0"))
+      : null,
   }));
-  const rupees = payableRupees(lines);
+  const subtotal = lines.reduce((total, line) => {
+    if (!line.unit_price) return total;
+    return total + num(money(num(line.qty) * num(line.unit_price)));
+  }, 0);
+  let after = lines.reduce((total, line) => total + num(line.gross ?? "0"), 0);
+  const kind = bill.discount_kind || "";
+  const value = bill.discount_value || "0";
+  if (kind === "percent") after = Math.max(0, after * (1 - num(value) / 100));
+  if (kind === "flat") after = Math.max(0, after - num(value));
+  const rupees = Math.round(after);
   return {
     ...bill,
     lines,
+    subtotal: money(subtotal),
+    discount_total: money(Math.max(0, subtotal - after)),
     payable_rupees: rupees,
     payable: `${rupees}.00`,
-    gross_total: money(lines.reduce((total, line) => total + num(line.gross ?? "0"), 0)),
+    gross_total: money(after),
   };
 }
 
@@ -146,6 +174,20 @@ export function withCustomer(bill: Bill, customer: Customer): Bill {
   return { ...bill, customer };
 }
 
+export function withAdjust(
+  bill: Bill,
+  patch: Partial<Pick<Bill, "discount_kind" | "discount_value" | "gst_mode" | "tax_split" | "shop_state">>,
+): Bill {
+  return retotal({ ...bill, ...patch });
+}
+
+export function withLineDiscount(bill: Bill, id: number, kind: string, value: string): Bill {
+  return retotal({
+    ...bill,
+    lines: bill.lines.map((line) => (line.id === id ? { ...line, discount_kind: kind, discount_value: value } : line)),
+  });
+}
+
 let tempIds = 0;
 
 export function withItem(bill: Bill, item: CatalogueItem, qty = "1"): Bill {
@@ -161,6 +203,8 @@ export function withItem(bill: Bill, item: CatalogueItem, qty = "1"): Bill {
     gst_rate: item.gst_rate,
     heard: item.name,
     needs_rate: false,
+    discount_kind: "",
+    discount_value: "0",
     gross: money(num(qty) * num(item.price)),
   };
   return retotal({ ...bill, lines: [...bill.lines, line] });
@@ -190,10 +234,35 @@ export function planSync(server: Bill, local: Bill): SyncOp[] {
       ops.push({ op: "delete", id: line.id });
       continue;
     }
-    const patch: { id: number; qty?: string; unit_price?: string } = { id: line.id };
+    const patch: { id: number; qty?: string; unit_price?: string; discount_kind?: string; discount_value?: string } = {
+      id: line.id,
+    };
     if (!sameNum(line.qty, next.qty)) patch.qty = next.qty;
     if ((line.unit_price || "") !== (next.unit_price || "")) patch.unit_price = next.unit_price;
-    if (patch.qty !== undefined || patch.unit_price !== undefined) ops.push({ op: "patch", ...patch });
+    if ((line.discount_kind || "") !== (next.discount_kind || "") || (line.discount_value || "0") !== (next.discount_value || "0")) {
+      patch.discount_kind = next.discount_kind || "";
+      patch.discount_value = next.discount_value || "0";
+    }
+    if (patch.qty !== undefined || patch.unit_price !== undefined || patch.discount_kind !== undefined) {
+      ops.push({ op: "patch", ...patch });
+    }
+  }
+
+  if (
+    (server.discount_kind || "") !== (local.discount_kind || "") ||
+    (server.discount_value || "0") !== (local.discount_value || "0") ||
+    (server.gst_mode || "inclusive") !== (local.gst_mode || "inclusive") ||
+    (server.tax_split || "auto") !== (local.tax_split || "auto") ||
+    (server.shop_state || "") !== (local.shop_state || "")
+  ) {
+    ops.push({
+      op: "adjust",
+      discount_kind: local.discount_kind || "",
+      discount_value: local.discount_value || "0",
+      gst_mode: local.gst_mode || "inclusive",
+      tax_split: local.tax_split || "auto",
+      shop_state: local.shop_state || "",
+    });
   }
 
   for (const line of local.lines) {

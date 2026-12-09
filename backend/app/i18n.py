@@ -111,6 +111,36 @@ MESSAGES: dict[str, dict[str, str]] = {
         "hinglish": "Yeh koi state ya union territory nahi hai.",
         "hi": "यह कोई राज्य या केंद्र शासित प्रदेश नहीं है।",
     },
+    "bad_discount": {
+        "en": "Discount must be a percent from 0 to 100, or a flat amount that is not negative.",
+        "hinglish": "Discount 0 se 100 percent, ya flat amount zero se upar hona chahiye.",
+        "hi": "छूट 0 से 100 प्रतिशत हो, या फ्लैट रकम शून्य से कम न हो।",
+    },
+    "bad_gst_mode": {
+        "en": "GST must be inclusive or exclusive.",
+        "hinglish": "GST inclusive ya exclusive hona chahiye.",
+        "hi": "GST inclusive या exclusive होना चाहिए।",
+    },
+    "bad_tax_split": {
+        "en": "Tax must be auto, CGST+SGST, or IGST.",
+        "hinglish": "Tax auto, CGST+SGST, ya IGST hona chahiye.",
+        "hi": "टैक्स auto, CGST+SGST, या IGST होना चाहिए।",
+    },
+    "discount_percent": {
+        "en": "Discount {n} percent",
+        "hinglish": "{n} percent discount laga diya",
+        "hi": "{n} प्रतिशत छूट लगा दी",
+    },
+    "discount_flat": {
+        "en": "Discount {n} rupees",
+        "hinglish": "{n} rupaye discount laga diya",
+        "hi": "{n} रुपये की छूट लगा दी",
+    },
+    "discount_cleared": {
+        "en": "Discount removed",
+        "hinglish": "Discount hata diya",
+        "hi": "छूट हटा दी",
+    },
 }
 
 _UNIT_WORDS = {
