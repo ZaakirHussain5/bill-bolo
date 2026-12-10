@@ -1,25 +1,27 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
+import { customerPanelOpen, customerSummary, formatPhone } from "./customerSummary";
 import { useLang } from "./i18n";
+import { PersonIcon } from "./icons";
 import { INDIAN_STATES } from "./states";
 import type { Bill, Customer, CustomerRecord } from "./types";
 
 const empty: Customer = { name: "", phone: "", gstin: "", state: "" };
 
-export function formatPhone(phone: string): string {
-  const digits = phone.replace(/\D/g, "");
-  if (digits.length === 10) return `${digits.slice(0, 5)} ${digits.slice(5)}`;
-  return phone;
-}
+export { formatPhone };
+
+export type CustomerControl = { focusPhone: () => void };
 
 export function CustomerBar({
   bill,
   onSave,
   onError,
+  bindFocus,
 }: {
   bill: Bill;
   onSave: (next: Customer) => Promise<void>;
   onError: (message: string) => void;
+  bindFocus?: (control: CustomerControl) => void;
 }) {
   const { t } = useLang();
   const saved = bill.customer ?? empty;
@@ -34,7 +36,30 @@ export function CustomerBar({
   const queued = useRef<Customer | null>(null);
   const running = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
+  const phoneRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const billId = useRef(bill.id);
+
+  useEffect(() => {
+    if (bill.id === billId.current) return;
+    billId.current = bill.id;
+    setExpanded((open) => customerPanelOpen(open, "new-bill"));
+  }, [bill.id]);
+
+  function focusPhone() {
+    setExpanded((open) => customerPanelOpen(open, "need-phone"));
+    window.setTimeout(() => phoneRef.current?.focus(), 40);
+  }
+
+  useEffect(() => {
+    bindFocus?.({ focusPhone });
+  });
+
+  useEffect(() => {
+    formRef.current?.toggleAttribute("inert", !expanded);
+  }, [expanded]);
 
   useEffect(() => {
     if (running.current) return;
@@ -97,6 +122,7 @@ export function CustomerBar({
     setDraft(next);
     setQuery(formatPhone(row.phone));
     setOpen(false);
+    setExpanded((open) => customerPanelOpen(open, "pick"));
     void commit(next);
   }
 
@@ -107,16 +133,42 @@ export function CustomerBar({
     window.setTimeout(() => nameRef.current?.focus(), 0);
   }
 
+  const summary = customerSummary(saved);
+
   return (
-    <section className="rounded-[28px] bg-white p-4 shadow-paper md:p-5" data-testid="customer-section">
-      <div className="mb-3 hidden items-center gap-2 md:flex">
-        <h2 className="text-[18px] font-semibold">{t.customer}</h2>
-        <span className="rounded-full bg-[#FFF6E8] px-2 py-0.5 text-[12px] font-semibold text-[#C47E12]">{t.customerOptional}</span>
-      </div>
-      <div className="grid gap-3 md:grid-cols-4">
+    <section className="min-w-0 max-w-full shrink-0 overflow-hidden rounded-[28px] bg-white shadow-paper" data-testid="customer-section">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls="customer-form"
+        onClick={() => setExpanded((open) => customerPanelOpen(open, "toggle"))}
+        className="flex h-14 w-full items-center gap-3 px-4 text-left"
+        data-testid="customer-toggle"
+      >
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#FFF6E8] text-ink">
+          <PersonIcon className="h-4 w-4" />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[15px] font-medium" data-testid="customer-summary">
+          {summary || (saved.gstin ? t.customer : t.addCustomerOptional)}
+        </span>
+        {saved.gstin ? (
+          <span className="max-w-[7.5rem] shrink-0 truncate rounded-full bg-[#F6F1E8] px-2 py-0.5 text-[11px] font-semibold text-ink-soft">
+            {saved.gstin}
+          </span>
+        ) : null}
+        <Chevron open={expanded} />
+      </button>
+      <div
+        id="customer-form"
+        ref={formRef}
+        className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}
+      >
+        <div className="overflow-hidden">
+      <div className="grid gap-3 px-4 pb-4 md:grid-cols-4">
         <div className="relative" ref={boxRef}>
           <Field label={t.customerPhone}>
             <input
+              ref={phoneRef}
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
@@ -254,8 +306,25 @@ export function CustomerBar({
           </select>
         </Field>
       </div>
-      <p className="mt-2 text-[12px] text-ink-soft">{saving ? t.customerSaving : t.customerHint}</p>
+      <p className="mt-2 px-4 pb-4 text-[12px] text-ink-soft">{saving ? t.customerSaving : t.customerHint}</p>
+        </div>
+      </div>
     </section>
+  );
+}
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className={`h-5 w-5 shrink-0 text-ink-soft transition-transform duration-300 motion-reduce:transition-none ${open ? "rotate-180" : ""}`}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      aria-hidden
+    >
+      <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 

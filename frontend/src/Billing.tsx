@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Adjustments } from "./Adjustments";
 import { BillingCatalogue } from "./BillingCatalogue";
-import { CustomerBar } from "./Customer";
+import { CustomerBar, type CustomerControl } from "./Customer";
 import { FallbackPanel, type VoiceFailure } from "./Fallback";
 import { TrashIcon, SendIcon } from "./icons";
 import { takeClauses } from "./clauses";
@@ -63,6 +63,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
   const catalogueRef = useRef(catalogue);
   catalogueRef.current = catalogue;
   const shownRef = useRef(shown);
+  const customerRef = useRef<CustomerControl | null>(null);
   shownRef.current = shown;
   const pipe = useRef<{ running: boolean; next: { blob: Blob; final: boolean; fresh: boolean } | null }>({
     running: false,
@@ -233,7 +234,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       const ambiguous = result.effects.find((effect) => effect.type === "ambiguous");
       onPending(ambiguous || null);
       setQuestion(result.clarify && !ambiguous ? result.clarify : null);
-      if (result.effects.some((effect) => effect.type === "share")) onShare(result.bill);
+      if (result.effects.some((effect) => effect.type === "share")) shareWhatsApp(result.bill);
       const added = result.effects.filter((effect) => (effect.type === "added" || effect.type === "unknown") && effect.line_id);
       const updated = result.effects.filter((effect) => effect.type === "updated" && effect.line_id);
       const ids = added.map((effect) => effect.line_id).filter((id): id is number => typeof id === "number");
@@ -397,6 +398,14 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     }
   }
 
+  function shareWhatsApp(target: Bill) {
+    if (target.ready && !target.customer.phone) {
+      customerRef.current?.focusPhone();
+      return;
+    }
+    onShare(target);
+  }
+
   async function saveCustomer(next: Bill["customer"]) {
     await draft.commit(
       () => api.setCustomer(next),
@@ -412,7 +421,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       <p className="sr-only" data-testid="voice-status" aria-live="polite">
         {status}
       </p>
-      <CustomerBar bill={shown} onSave={saveCustomer} onError={onError} />
+      <CustomerBar bill={shown} onSave={saveCustomer} onError={onError} bindFocus={(control) => { customerRef.current = control; }} />
 
       {pending?.type === "ambiguous" ? (
         <div className="rounded-[24px] border border-marigold/50 bg-[#FFF8EC] p-3" data-testid="disambiguation">
@@ -476,6 +485,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           onAdjust={saveAdjust}
           onNewBill={onNewBill}
           onShare={onShare}
+          onWhatsApp={() => shareWhatsApp(shown)}
           onSave={() => showToast({ id: Date.now(), text: draft.online ? t.savedBill : t.savedOnDevice })}
           onBill={onBill}
           onError={onError}
@@ -518,6 +528,7 @@ function BillCard({
   onAdjust,
   onNewBill,
   onShare,
+  onWhatsApp,
   onSave,
   onBill,
   onError,
@@ -539,6 +550,7 @@ function BillCard({
   onAdjust: (patch: Parameters<typeof api.setAdjustments>[0]) => Promise<void>;
   onNewBill: () => void;
   onShare: (bill: Bill) => void;
+  onWhatsApp: () => void;
   onSave: () => void;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
@@ -665,7 +677,7 @@ function BillCard({
         </button>
       </div>
       <div className="mt-2 flex gap-2">
-        <button type="button" disabled={blocked || count === 0} onClick={() => onShare(bill)} className="h-10 flex-1 rounded-full text-[14px] font-semibold text-[#0E6B4E] disabled:opacity-40">
+        <button type="button" disabled={blocked || count === 0} onClick={onWhatsApp} className="h-10 flex-1 rounded-full text-[14px] font-semibold text-[#0E6B4E] disabled:opacity-40">
           WhatsApp
         </button>
         <button type="button" disabled={blocked || count === 0} onClick={() => onShare(bill)} className="h-10 flex-1 rounded-full text-[14px] font-semibold text-ink-soft disabled:opacity-40">

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
-import { formatPhone } from "./Customer";
+import { formatPhone } from "./customerSummary";
 import { useLang } from "./i18n";
 import { rupee } from "./speech";
 import type { CustomerRecord } from "./types";
