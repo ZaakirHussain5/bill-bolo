@@ -539,6 +539,12 @@ def create_app() -> FastAPI:
         db.refresh(bill)
         return serialize_bill(bill)
 
+    @app.get("/api/customers")
+    def customers(q: str = "", db: Session = Depends(get_db)):
+        from app.customer import list_customers
+
+        return list_customers(db, q)
+
     @app.get("/api/bills")
     def list_bills(db: Session = Depends(get_db)):
         active = get_active_bill(db)

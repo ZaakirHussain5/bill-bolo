@@ -64,7 +64,7 @@ export function LayoutEditor({
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 md:px-6 lg:px-8" data-testid="layout-editor">
+    <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-28 md:px-6 lg:px-8" data-testid="layout-editor">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-ink-soft">{t.layoutKicker}</p>
@@ -195,7 +195,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) {
   return (
     <label className="flex min-h-11 items-center gap-2 text-[14px] font-medium text-ink">
-      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="h-4 w-4 accent-[#1F2A5C]" />
+      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="h-4 w-4 accent-[#1F2A4D]" />
       {label}
     </label>
   );

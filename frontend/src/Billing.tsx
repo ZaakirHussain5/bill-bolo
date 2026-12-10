@@ -1,15 +1,23 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Adjustments } from "./Adjustments";
-import { CustomerSection } from "./Customer";
+import { BillingCatalogue } from "./BillingCatalogue";
+import { CustomerBar, type CustomerControl } from "./Customer";
 import { FallbackPanel, type VoiceFailure } from "./Fallback";
-import { MicIcon, SendIcon } from "./icons";
-import { isNetworkError, readCatalogue, withAdjust, withCustomer, withItem, withLineDiscount, withPrice, withQty, withoutLine, writeCatalogue } from "./offline";
+import { TrashIcon, SendIcon } from "./icons";
+import { takeClauses } from "./clauses";
 import { speechLocale, useLang } from "./i18n";
+import { isNetworkError, readCatalogue, withAdjust, withCustomer, withItem, withLineDiscount, withPrice, withQty, withoutLine, writeCatalogue } from "./offline";
 import { rupee, speak, unitLabel } from "./speech";
 import type { AppConfig, Bill, CatalogueItem, Effect, Line } from "./types";
 import { useOfflineBill } from "./useOfflineBill";
-import { useVoice } from "./voice";
+import { useVoice, type PartialMeta } from "./voice";
+
+export type MicControl = {
+  active: () => boolean;
+  start: () => void;
+  stop: () => void;
+};
 
 type Props = {
   bill: Bill;
@@ -19,9 +27,14 @@ type Props = {
   onPending: (effect: Effect | null) => void;
   onShare: (bill: Bill) => void;
   onError: (message: string) => void;
+  onNewBill: () => void;
+  onListen: (state: { active: boolean; hearing: boolean }) => void;
+  bindMic: (control: MicControl) => void;
 };
 
-export function Billing({ bill, config, pending, onBill, onPending, onShare, onError }: Props) {
+type Toast = { id: number; text: string; undo?: () => Promise<void> };
+
+export function Billing({ bill, config, pending, onBill, onPending, onShare, onError, onNewBill, onListen, bindMic }: Props) {
   const { lang, t } = useLang();
   const locale = speechLocale(lang);
   const draft = useOfflineBill(bill, onBill);
@@ -34,9 +47,28 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
   questionRef.current = question;
   const busyRef = useRef(false);
   const [transcribing, setTranscribing] = useState(0);
-  const queue = useRef<string[]>([]);
+  const queue = useRef<{ text: string; voice: boolean }[]>([]);
   const [failure, setFailure] = useState<{ kind: VoiceFailure; heard: string } | null>(null);
   const [catalogue, setCatalogue] = useState<CatalogueItem[]>(() => readCatalogue());
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [flashLines, setFlashLines] = useState<number[]>([]);
+  const [flashItem, setFlashItem] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const applied = useRef("");
+  const committed = useRef(false);
+  const pendingSpeech = useRef("");
+  const spoken = useRef(false);
+  const voiceActive = useRef(false);
+  const flashToken = useRef(0);
+  const catalogueRef = useRef(catalogue);
+  catalogueRef.current = catalogue;
+  const shownRef = useRef(shown);
+  const customerRef = useRef<CustomerControl | null>(null);
+  shownRef.current = shown;
+  const pipe = useRef<{ running: boolean; next: { blob: Blob; final: boolean; fresh: boolean } | null }>({
+    running: false,
+    next: null,
+  });
 
   useEffect(() => {
     void api
@@ -45,9 +77,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
         setCatalogue(items);
         writeCatalogue(items);
       })
-      .catch(() => {
-        /* the cached catalogue still lets the chips work offline */
-      });
+      .catch(() => undefined);
   }, []);
 
   function failVoice(kind: VoiceFailure, heard = "") {
@@ -55,54 +85,141 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     setTyping(false);
   }
 
+  function resetListen() {
+    applied.current = "";
+    committed.current = false;
+    spoken.current = false;
+    pendingSpeech.current = "";
+  }
+
+  function markFresh(ids: number[], itemId: number | null) {
+    if (!ids.length && itemId == null) return;
+    const token = Date.now();
+    flashToken.current = token;
+    setFlashLines(ids);
+    setFlashItem(itemId);
+    window.setTimeout(() => {
+      if (flashToken.current !== token) return;
+      setFlashLines([]);
+      setFlashItem(null);
+    }, 1300);
+  }
+
+  function showToast(next: Toast) {
+    setToast(next);
+    window.setTimeout(() => setToast((current) => (current?.id === next.id ? null : current)), 4200);
+  }
+
+  const acceptRef = useRef<(text: string, meta: PartialMeta) => void>(() => undefined);
+
   const voice = useVoice({
     mode: config.stt_provider === "browser" ? "browser" : "server",
     locale,
-    onUtterance: (heard) => void submit(heard),
-    onLowConfidence: (heard) => failVoice("low", heard),
-    onEmpty: () => failVoice("empty"),
-    onAudio: (blob) => {
-      setTranscribing((n) => n + 1);
-      void api
-        .transcribe(blob)
-        .then((result) => {
-          const heard = result.text?.trim() ?? "";
-          if (!heard) {
-            failVoice("empty");
-            return;
-          }
-          void submit(heard);
-        })
-        .catch((error: unknown) => {
-          if (isNetworkError(error)) failVoice("network");
-          else failVoice("stt");
-        })
-        .finally(() => setTranscribing((n) => Math.max(0, n - 1)));
+    onPartial: (heard, meta) => acceptRef.current(heard, meta),
+    onAudioChunk: (blob, meta) => {
+      pipe.current.next = { blob, ...meta };
+      void drain();
     },
+    onEmpty: () => failVoice("empty"),
     onError: (reason) => failVoice(reason === "unsupported" ? "unsupported" : reason === "denied" ? "denied" : "stt"),
+  });
+
+  voiceActive.current = voice.active;
+
+  function say(line: string) {
+    void voice.mute(speak(line, locale));
+  }
+
+  function flushSpeech() {
+    if (voiceActive.current || spoken.current) return;
+    const line = pendingSpeech.current;
+    if (!line) return;
+    spoken.current = true;
+    pendingSpeech.current = "";
+    say(line);
+  }
+
+  useEffect(() => {
+    onListen({ active: voice.active, hearing: voice.state === "hearing" });
+    if (!voice.active) flushSpeech();
+    // flushSpeech closes over the latest say/voice; voice state is the trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voice.active, voice.state]);
+
+  useEffect(() => {
+    bindMic({
+      active: () => voice.active,
+      start: () => {
+        resetListen();
+        setFailure(null);
+        voice.start();
+      },
+      stop: () => voice.stop(),
+    });
   });
 
   useEffect(() => {
     window.speechSynthesis?.getVoices();
   }, []);
 
-  // A changed language invalidates a pending question's wording.
   useEffect(() => setQuestion(null), [lang]);
 
-  function say(line: string) {
-    void voice.mute(speak(line, locale));
+  function acceptTranscript(transcript: string, meta: PartialMeta) {
+    if (meta.final && meta.weak && !committed.current) {
+      failVoice("low", transcript);
+      return;
+    }
+    const taken = takeClauses(transcript, applied.current, {
+      flush: meta.final,
+      settled: meta.settled,
+      hold: Boolean(questionRef.current),
+    });
+    if (!taken) return;
+    applied.current = taken.applied;
+    committed.current = true;
+    void submit(taken.say, true);
+  }
+  acceptRef.current = acceptTranscript;
+
+  async function drain() {
+    if (pipe.current.running) return;
+    pipe.current.running = true;
+    while (pipe.current.next) {
+      const job = pipe.current.next;
+      pipe.current.next = null;
+      setTranscribing((count) => count + 1);
+      try {
+        const result = await api.transcribe(job.blob);
+        const heard = result.text?.trim() ?? "";
+        if (!heard) {
+          if (job.final) failVoice("empty");
+        } else {
+          if (job.fresh) applied.current = "";
+          acceptRef.current(heard, { final: job.final, settled: false, weak: false });
+        }
+      } catch (error) {
+        if (job.final) {
+          if (isNetworkError(error)) failVoice("network");
+          else failVoice("stt");
+        }
+      } finally {
+        setTranscribing((count) => Math.max(0, count - 1));
+      }
+    }
+    pipe.current.running = false;
   }
 
-  async function submit(raw: string) {
+  async function submit(raw: string, fromVoice = false) {
     const utterance = raw.trim();
     if (!utterance) return;
     if (busyRef.current) {
-      queue.current.push(utterance);
+      queue.current.push({ text: utterance, voice: fromVoice });
       return;
     }
     busyRef.current = true;
     setBusy(true);
     setText("");
+    const before = shownRef.current;
     if (!draft.online) {
       failVoice("network", utterance);
       busyRef.current = false;
@@ -117,8 +234,38 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       const ambiguous = result.effects.find((effect) => effect.type === "ambiguous");
       onPending(ambiguous || null);
       setQuestion(result.clarify && !ambiguous ? result.clarify : null);
-      if (result.effects.some((effect) => effect.type === "share")) onShare(result.bill);
-      if (result.speech) say(result.speech);
+      if (result.effects.some((effect) => effect.type === "share")) shareWhatsApp(result.bill);
+      const added = result.effects.filter((effect) => (effect.type === "added" || effect.type === "unknown") && effect.line_id);
+      const updated = result.effects.filter((effect) => effect.type === "updated" && effect.line_id);
+      const ids = added.map((effect) => effect.line_id).filter((id): id is number => typeof id === "number");
+      const itemId = added.find((effect) => effect.item_id)?.item_id ?? null;
+      markFresh(ids, itemId);
+      if (fromVoice && (added.length || updated.length)) {
+        const name = added[0]?.name || updated[0]?.name || "";
+        const toastId = Date.now();
+        showToast({
+          id: toastId,
+          text: added.length ? t.addedToast(name, added.length) : t.updatedToast(name),
+          undo: async () => {
+            let current = result.bill;
+            for (const effect of [...added].reverse()) {
+              if (effect.line_id) current = await api.removeLine(effect.line_id);
+            }
+            for (const effect of updated) {
+              const prev = before.lines.find((line) => line.id === effect.line_id);
+              if (prev && effect.line_id) current = await api.setRate(effect.line_id, { qty: prev.qty });
+            }
+            onBill(current);
+            setToast((currentToast) => (currentToast?.id === toastId ? null : currentToast));
+          },
+        });
+      }
+      if (fromVoice) {
+        if (result.speech) {
+          pendingSpeech.current = result.speech;
+          flushSpeech();
+        }
+      } else if (result.speech) say(result.speech);
     } catch (error) {
       if (isNetworkError(error)) failVoice("network", utterance);
       else onError(error instanceof Error ? error.message : t.didntGet);
@@ -126,7 +273,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       busyRef.current = false;
       setBusy(false);
       const next = queue.current.shift();
-      if (next) void submit(next);
+      if (next) void submit(next.text, next.voice);
     }
   }
 
@@ -206,12 +353,20 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     }
   }
 
-  async function addCatalogueItem(item: CatalogueItem) {
+  async function addCatalogueItem(item: CatalogueItem, qty = 1) {
+    const before = new Set(shown.lines.map((line) => line.id));
     setBusy(true);
     try {
       await draft.commit(
-        () => api.choose({ item_id: item.id, qty: "1", unit: null, heard: item.name }),
-        (current) => withItem(current, item),
+        async () => {
+          const next = await api.choose({ item_id: item.id, qty: String(qty), unit: null, heard: item.name });
+          markFresh(
+            next.lines.filter((line) => !before.has(line.id)).map((line) => line.id),
+            item.id,
+          );
+          return next;
+        },
+        (current) => withItem(current, item, String(qty)),
       );
       setFailure(null);
     } catch (error) {
@@ -243,6 +398,14 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     }
   }
 
+  function shareWhatsApp(target: Bill) {
+    if (target.ready && !target.customer.phone) {
+      customerRef.current?.focusPhone();
+      return;
+    }
+    onShare(target);
+  }
+
   async function saveCustomer(next: Bill["customer"]) {
     await draft.commit(
       () => api.setCustomer(next),
@@ -250,405 +413,317 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     );
   }
 
-  const mode =
-    config.llm_provider === "rules"
-      ? config.stt_provider === "browser"
-        ? "Rules · browser voice"
-        : `Rules · ${config.stt_provider === "openai" ? "OpenAI" : "Sarvam"} speech`
-      : `${config.llm_provider} · ${config.stt_provider}`;
-
   const working = busy || transcribing > 0;
-  const status = working
-    ? t.processing
-    : voice.state === "hearing"
-      ? t.hearing
-      : voice.state === "muted"
-        ? t.micBlocked
-        : voice.active
-          ? t.listeningHint
-          : t.tapToTalk;
+  const status = working ? t.processing : voice.active ? t.listeningNow : t.tapToTalk;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 md:grid md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:gap-5 md:px-6 md:pb-6 lg:gap-6 lg:px-8">
-      {/* Bill: top on phones, right column on wide screens */}
-      <section className="order-1 flex min-h-0 flex-1 flex-col overflow-hidden md:order-2 md:overflow-visible md:rounded-[32px] md:bg-white/60 md:p-2 md:shadow-paper">
-        <BillPanel
+    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pb-28 pt-1 md:overflow-hidden md:px-6 md:pb-32 lg:px-8" data-testid="billing-screen">
+      <p className="sr-only" data-testid="voice-status" aria-live="polite">
+        {status}
+      </p>
+      <CustomerBar bill={shown} onSave={saveCustomer} onError={onError} bindFocus={(control) => { customerRef.current = control; }} />
+
+      {pending?.type === "ambiguous" ? (
+        <div className="rounded-[24px] border border-marigold/50 bg-[#FFF8EC] p-3" data-testid="disambiguation">
+          <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#C47E12]">{t.whichOne}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {(pending.candidates || []).map((candidate) => (
+              <button
+                key={candidate.item_id}
+                type="button"
+                disabled={busy}
+                onClick={() => void choose(candidate.item_id)}
+                className="min-h-11 rounded-full bg-white px-3 py-2 text-left shadow-sm ring-1 ring-ink/10"
+              >
+                <span className="block text-[14px] font-semibold leading-tight">{candidate.name}</span>
+                <span className="block text-[12px] text-ink-soft">
+                  {rupee(candidate.price, true)} · {candidate.unit}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {question ? (
+        <div className="flex items-start gap-3 rounded-[24px] bg-ink p-3 text-cream shadow-paper" data-testid="followup" role="status">
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-marigold text-[15px] font-bold text-ink">?</span>
+          <p className="text-[16px] font-medium leading-snug">{question.question}</p>
+          <button type="button" onClick={() => setQuestion(null)} className="ml-auto h-8 w-8 shrink-0 rounded-full text-cream/70" aria-label={t.close}>
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      {failure ? (
+        <FallbackPanel
+          kind={failure.kind}
+          heard={failure.heard}
+          catalogue={catalogue}
+          busy={busy || draft.syncing}
+          onAdd={(item) => void addCatalogueItem(item)}
+          onTryAgain={() => {
+            setFailure(null);
+            resetListen();
+            voice.start();
+          }}
+          onCorrect={(utterance) => void submit(utterance)}
+        />
+      ) : null}
+
+      <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] md:items-stretch md:gap-4 md:overflow-hidden">
+        <BillingCatalogue items={catalogue} flashId={flashItem} onAdd={(item, qty) => void addCatalogueItem(item, qty)} onDragChange={setDragOver} />
+        <BillCard
           bill={shown}
           offline={!draft.online}
-          mode={mode}
-          pending={pending}
+          dragOver={dragOver}
+          flashLines={flashLines}
           onRemove={remove}
           onQty={changeQty}
           onPrice={changePrice}
           onLineDiscount={lineDiscount}
           onAdjust={saveAdjust}
-          onCustomer={saveCustomer}
+          onNewBill={onNewBill}
+          onShare={onShare}
+          onWhatsApp={() => shareWhatsApp(shown)}
+          onSave={() => showToast({ id: Date.now(), text: draft.online ? t.savedBill : t.savedOnDevice })}
           onBill={onBill}
           onError={onError}
-          onShare={onShare}
+          typing={typing}
+          text={text}
+          busy={busy}
+          onText={setText}
+          onToggleTyping={() => setTyping((open) => !open)}
+          onSubmit={() => void submit(text)}
         />
-      </section>
+      </div>
 
-      {/* Voice: docked at the bottom on phones, left column on wide screens */}
-      <section className="order-2 shrink-0 pt-1 md:order-1 md:flex md:min-h-0 md:flex-col md:overflow-y-auto md:pt-0">
-        <div className="space-y-2 px-4 pb-2 md:space-y-4 md:px-0 md:pb-0">
-          {pending?.type === "ambiguous" ? (
-            <div className="rounded-[24px] border border-marigold/60 bg-[#FFF8EC] p-3 md:p-4" data-testid="disambiguation">
-              <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-[#C47E12]">{t.whichOne}</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {(pending.candidates || []).map((candidate) => (
-                  <button
-                    key={candidate.item_id}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void choose(candidate.item_id)}
-                    className="min-h-11 rounded-full bg-white px-3 py-2 text-left shadow-sm ring-1 ring-ink/10 transition hover:ring-marigold"
-                  >
-                    <span className="block text-[14px] font-semibold leading-tight">{candidate.name}</span>
-                    <span className="block text-[12px] text-ink-soft">
-                      {rupee(candidate.price, true)} · {candidate.unit} · GST {candidate.gst_rate}%
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
+      {toast ? (
+        <div
+          className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full bg-ink px-4 py-2 text-[14px] text-white shadow-paper"
+          data-testid="undo-toast"
+          role="status"
+        >
+          <span>{toast.text}</span>
+          {toast.undo ? (
+            <button type="button" className="font-semibold text-marigold" onClick={() => void toast.undo?.()}>
+              {t.undo}
+            </button>
           ) : null}
-
-          {question ? (
-            <div className="flex items-start gap-3 rounded-[24px] bg-ink p-3 text-cream shadow-paper md:p-4" data-testid="followup" role="status">
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-marigold text-[15px] font-bold text-ink">?</span>
-              <div className="min-w-0">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.askedLabel}</p>
-                <p className="text-[16px] font-medium leading-snug md:text-[18px]">{question.question}</p>
-              </div>
-              <button type="button" onClick={() => setQuestion(null)} className="ml-auto h-8 w-8 shrink-0 rounded-full text-cream/70 hover:text-cream" aria-label={t.close}>
-                ×
-              </button>
-            </div>
-          ) : null}
-
-          {failure ? (
-            <FallbackPanel
-              kind={failure.kind}
-              heard={failure.heard}
-              catalogue={catalogue}
-              busy={busy || draft.syncing}
-              onAdd={(item) => void addCatalogueItem(item)}
-              onTryAgain={() => {
-                setFailure(null);
-                voice.start();
-              }}
-              onCorrect={(utterance) => void submit(utterance)}
-            />
-          ) : null}
-          <div className={`rounded-[28px] md:bg-white md:p-6 md:shadow-paper ${failure ? "hidden" : ""}`}>
-            <div className="hidden md:block">
-              <p className="text-[12px] font-semibold uppercase tracking-[0.18em] text-marigold">{t.voiceTitle}</p>
-              <p className="mt-1 text-[22px] font-semibold leading-tight lg:text-[26px]">{t.tagline}</p>
-            </div>
-            <div className="flex items-center gap-4 md:mt-6 md:flex-col md:gap-3">
-              <MicButton
-                active={voice.active}
-                hearing={voice.state === "hearing"}
-                busy={working}
-                label={voice.active ? t.tapToStop : t.speak}
-                onClick={() => (voice.active ? voice.stop() : voice.start())}
-              />
-              <div className="min-w-0 flex-1 md:text-center">
-                <p className="text-[14px] font-medium text-ink md:text-[15px]" data-testid="voice-status" aria-live="polite">
-                  {status}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setTyping((open) => !open)}
-                  className="mt-0.5 text-[13px] font-medium text-ink-soft underline decoration-ink/20 underline-offset-4 hover:text-ink"
-                  data-testid="type-toggle"
-                >
-                  {typing ? t.hideTyping : t.typeInstead}
-                </button>
-                {voice.active ? <ListeningPill live={voice.state === "hearing"} /> : null}
-              </div>
-            </div>
-            {typing ? (
-              <form
-                className="mt-3 flex items-center gap-2 rounded-full bg-white p-1.5 shadow-paper md:bg-cream md:shadow-none"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void submit(text);
-                }}
-              >
-                <input
-                  autoFocus
-                  value={text}
-                  onChange={(event) => setText(event.target.value)}
-                  placeholder={t.placeholder}
-                  aria-label={t.placeholder}
-                  className="h-11 min-w-0 flex-1 bg-transparent px-3 text-[16px] outline-none placeholder:text-ink-soft/70"
-                  data-testid="utterance"
-                />
-                <button type="submit" className="grid h-11 w-11 place-items-center rounded-full bg-ink text-cream" aria-label={t.send} disabled={busy}>
-                  <SendIcon />
-                </button>
-              </form>
-            ) : null}
-            <div className="mt-6 hidden border-t border-dashed border-ink/10 pt-4 md:block">
-              <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-ink-soft">{t.tryLabel}</p>
-              <ul className="mt-2 space-y-1.5">
-                {t.tips.map((tip) => (
-                  <li key={tip}>
-                    <button
-                      type="button"
-                      onClick={() => void submit(tip)}
-                      className="w-full rounded-2xl bg-cream px-3 py-2 text-left text-[15px] text-ink transition hover:bg-[#FFF4E2]"
-                    >
-                      “{tip}”
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-3 text-[12px] text-ink-soft">{mode}</p>
-            </div>
-          </div>
         </div>
-      </section>
+      ) : null}
     </div>
   );
 }
 
-function MicButton({
-  active,
-  hearing,
-  busy,
-  label,
-  onClick,
-}: {
-  active: boolean;
-  hearing: boolean;
-  busy: boolean;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={label}
-      aria-pressed={active}
-      data-testid="mic"
-      className="relative grid h-[68px] w-[68px] shrink-0 place-items-center rounded-full md:h-[120px] md:w-[120px]"
-    >
-      {active ? (
-        <span className="pointer-events-none absolute inset-0" aria-hidden data-testid="mic-ripple">
-          {[0, 1, 2].map((i) => (
-            <span
-              key={i}
-              className={`bb-ripple absolute inset-0 rounded-full border-[3px] border-marigold ${hearing ? "bb-ripple-fast" : ""}`}
-              style={{ animationDelay: `${i * 0.6}s` }}
-            />
-          ))}
-        </span>
-      ) : null}
-      <span className="relative grid h-full w-full place-items-center rounded-full bg-marigold text-ink shadow-mic transition hover:brightness-105">
-        {busy ? <Dots /> : <MicIcon className="h-8 w-8 md:h-11 md:w-11" />}
-      </span>
-    </button>
-  );
-}
-
-function ListeningPill({ live }: { live: boolean }) {
-  return (
-    <span
-      className="mt-2 flex h-[38px] w-[150px] md:mx-auto items-center justify-center gap-[4px] rounded-full bg-ink md:h-[46px] md:w-[180px]"
-      aria-hidden
-      data-testid="listening-pill"
-    >
-      {[0, 1, 2, 3, 4, 5, 6].map((i) => (
-        <span
-          key={i}
-          className={`block w-[5px] rounded-full bg-marigold ${live ? "bb-eq" : "bb-eq bb-eq-idle"}`}
-          style={{ animationDelay: `${i * 0.11}s` }}
-        />
-      ))}
-    </span>
-  );
-}
-
-function Dots() {
-  return (
-    <span className="flex gap-1" aria-hidden>
-      {[0, 1, 2].map((i) => (
-        <span key={i} className="bb-dot block h-2 w-2 rounded-full bg-current md:h-3 md:w-3" style={{ animationDelay: `${i * 0.15}s` }} />
-      ))}
-    </span>
-  );
-}
-
-function BillPanel({
+function BillCard({
   bill,
   offline,
-  mode,
-  pending,
+  dragOver,
+  flashLines,
   onRemove,
   onQty,
   onPrice,
   onLineDiscount,
   onAdjust,
-  onCustomer,
+  onNewBill,
+  onShare,
+  onWhatsApp,
+  onSave,
   onBill,
   onError,
-  onShare,
+  typing,
+  text,
+  busy,
+  onText,
+  onToggleTyping,
+  onSubmit,
 }: {
   bill: Bill;
   offline: boolean;
-  mode: string;
-  pending: Effect | null;
+  dragOver: boolean;
+  flashLines: number[];
   onRemove: (id: number) => void;
   onQty: (id: number, qty: string) => void;
   onPrice: (id: number, price: string) => void;
   onLineDiscount: (id: number, kind: string, value: string) => void;
   onAdjust: (patch: Parameters<typeof api.setAdjustments>[0]) => Promise<void>;
-  onCustomer: (next: Bill["customer"]) => Promise<void>;
+  onNewBill: () => void;
+  onShare: (bill: Bill) => void;
+  onWhatsApp: () => void;
+  onSave: () => void;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
-  onShare: (bill: Bill) => void;
+  typing: boolean;
+  text: string;
+  busy: boolean;
+  onText: (value: string) => void;
+  onToggleTyping: () => void;
+  onSubmit: () => void;
 }) {
   const { t } = useLang();
   const count = bill.lines.length;
   const blocked = bill.missing_rates > 0;
-  const seen = useRef<Set<number>>(new Set());
-  const delays = new Map<number, number>();
-  let fresh = 0;
-  for (const line of bill.lines) if (!seen.current.has(line.id)) delays.set(line.id, fresh++ * 0.45);
-  useEffect(() => {
-    seen.current = new Set(bill.lines.map((line) => line.id));
-  });
   return (
-    <>
-      <div className="px-4 pb-1 pt-1 md:px-5 md:pt-4">
-        <p className="text-[11px] font-semibold tracking-[0.18em] text-ink-soft">{t.total}</p>
-        <div className="flex items-end justify-between">
+    <section className={`min-w-0 max-w-full rounded-[28px] bg-white p-4 shadow-paper md:min-h-0 md:overflow-y-auto md:p-5 ${dragOver ? "ring-2 ring-marigold" : ""}`} data-drop="bill">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-semibold tracking-[0.16em] text-ink-soft">{t.total}</p>
           <p
             key={`${bill.id}-${bill.payable_rupees}`}
-            className={`tabular rounded-2xl text-[52px] font-medium leading-none tracking-tight md:text-[60px] ${bill.payable_rupees > 0 ? "bb-pop" : ""}`}
+            className={`tabular text-[48px] font-medium leading-none tracking-tight md:text-[56px] ${bill.payable_rupees > 0 ? "bb-pop" : ""}`}
             data-testid="payable"
           >
-            <span className="mr-1 text-[28px] text-marigold">₹</span>
+            <span className="mr-0.5 text-[26px] text-marigold md:text-[30px]">₹</span>
             {bill.payable_rupees.toLocaleString("en-IN")}
           </p>
-          <div className="pb-1 text-right text-[13px] text-ink-soft">
-            {offline ? (
-              <p className="mb-1 inline-block rounded-full bg-[#F8E3C0] px-3 py-1 text-[12px] font-semibold text-ink" data-testid="offline-badge">
-                {t.offlineSaved}
-              </p>
-            ) : null}
-            <p>
-              Bill #{bill.id}
-              <br />
-              {count === 0 ? t.emptyBill : count === 1 ? t.oneItem : t.nItems(count)}
-            </p>
-          </div>
         </div>
-        {blocked ? (
-          <p className="mt-1 text-[12px] font-medium text-[#B3261E]">{t.unpricedNote(bill.missing_rates)}</p>
-        ) : (
-          <p className="text-[12px] text-ink-soft md:hidden">{mode}</p>
-        )}
+        <div className="text-right">
+          <p className="text-[13px] text-ink-soft">Bill #{bill.id}</p>
+          <button
+            type="button"
+            onClick={onNewBill}
+            className="mt-2 h-9 rounded-full border border-ink/10 px-3 text-[13px] font-semibold"
+            data-testid="new-bill"
+          >
+            {t.newBillPlus}
+          </button>
+        </div>
       </div>
+      {offline ? (
+        <p className="mt-2 inline-block rounded-full bg-[#F8E3C0] px-3 py-1 text-[12px] font-semibold" data-testid="offline-badge">
+          {t.offlineSaved}
+        </p>
+      ) : null}
+      {blocked ? <p className="mt-2 text-[12px] font-medium text-[#B3261E]">{t.unpricedNote(bill.missing_rates)}</p> : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 md:px-2 md:pb-3">
-        <CustomerSection bill={bill} onBill={onBill} onError={onError} persist={onCustomer} />
-        <div className="rounded-[28px] bg-white px-4 py-4 shadow-paper md:px-5" data-testid="bill-lines">
-          {count === 0 ? (
-            <div className="px-1 py-6 text-center md:py-12">
-              <p className="text-[13px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.sayPrompt}</p>
-              <p className="mt-2 text-[20px] font-medium leading-snug md:text-[24px]">{t.example}</p>
-              <p className="mt-3 text-[14px] text-ink-soft">{t.exampleHint}</p>
-            </div>
-          ) : (
-            <>
-              <ul className="space-y-3">
-                {bill.lines.map((line) => (
-                  <BillLineRow
-                    key={line.id}
-                    line={line}
-                    delay={delays.get(line.id)}
-                    onRemove={onRemove}
-                    onQty={onQty}
-                    onPrice={onPrice}
-                    onLineDiscount={onLineDiscount}
-                    onBill={onBill}
-                    onError={onError}
-                  />
-                ))}
-              </ul>
-              {!pending ? (
-                <div className="mt-3 text-[13px] text-ink-soft">
-                  <Adjustments bill={bill} onSave={onAdjust} />
-                  <div className="mt-3 space-y-1 border-t border-dashed border-ink/15 pt-3">
-                    {offline ? <p>{t.taxWhenOnline}</p> : null}
-                    <Row label={t.subtotal} value={rupee(bill.subtotal, true)} />
-                    <Row label={t.discount} value={rupee(bill.discount_total, true)} />
-                    <Row label={t.taxableValue} value={rupee(bill.taxable_total, true)} />
-                    {bill.tax_split_applied === "igst" ? (
-                      <Row label={t.igst} value={rupee(bill.igst_total, true)} />
-                    ) : (
-                      <>
-                        <Row label={t.cgst} value={rupee(bill.cgst_total, true)} />
-                        <Row label={t.sgst} value={rupee(bill.sgst_total, true)} />
-                      </>
-                    )}
-                    <Row label={t.roundOff} value={rupee(bill.round_off, true)} />
-                    <Row label={t.grandTotal} value={rupee(bill.payable_rupees)} />
-                  </div>
-                </div>
-              ) : null}
-            </>
-          )}
-        </div>
-
+      <div className="mt-3" data-testid="bill-lines">
+        {count === 0 ? (
+          <div className={`rounded-2xl border border-dashed px-3 py-8 text-center ${dragOver ? "border-marigold bg-[#FFF8EC]" : "border-ink/15"}`}>
+            <p className="text-[16px] font-semibold">{t.emptyBillTitle}</p>
+            <p className="mt-1 text-[13px] text-ink-soft">{dragOver ? t.dropHere : t.emptyBillHint}</p>
+          </div>
+        ) : (
+          <ul>
+            {bill.lines.map((line) => (
+              <BillLineRow
+                key={line.id}
+                line={line}
+                fresh={flashLines.includes(line.id)}
+                onRemove={onRemove}
+                onQty={onQty}
+                onPrice={onPrice}
+                onLineDiscount={onLineDiscount}
+                onBill={onBill}
+                onError={onError}
+              />
+            ))}
+          </ul>
+        )}
         {count > 0 ? (
-          <div className="mt-3 hidden md:block" data-testid="bill-actions">
-            {blocked ? (
-              <p className="mb-2 rounded-2xl bg-[#FCE8E6] px-3 py-2 text-[13px] font-medium text-[#8C1D18]" data-testid="blocked-reason">
-                {t.blockedReason(bill.missing_names.join(", "))}
-              </p>
-            ) : null}
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                disabled={blocked}
-                onClick={() => onShare(bill)}
-                className="h-12 rounded-full bg-[#0E6B4E] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {t.whatsapp}
-              </button>
-              <button
-                type="button"
-                disabled={blocked}
-                onClick={() => onShare(bill)}
-                className="h-12 rounded-full bg-marigold text-[15px] font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {t.upiQr}
-              </button>
-              <button
-                type="button"
-                disabled={blocked}
-                onClick={() => window.print()}
-                className="h-12 rounded-full bg-ink text-[15px] font-semibold text-cream disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {t.print}
-              </button>
-            </div>
+          <div
+            className={`mt-3 rounded-2xl border border-dashed px-3 py-3 text-center text-[13px] text-ink-soft ${
+              dragOver ? "border-marigold bg-[#FFF8EC] text-ink" : "hidden border-ink/15 md:block"
+            }`}
+          >
+            {t.dropHere}
           </div>
         ) : null}
       </div>
-    </>
+
+      {count > 0 ? (
+        <div className="mt-3 text-[13px] text-ink-soft">
+          <Adjustments bill={bill} onSave={onAdjust} />
+          <div className="mt-3 flex items-end justify-between gap-4 border-t border-dashed border-ink/15 pt-3">
+            <div className="space-y-1">
+              {offline ? <p>{t.taxWhenOnline}</p> : null}
+              <Row label={t.subtotal} value={rupee(bill.subtotal, true)} />
+              <Row label={t.discount} value={rupee(bill.discount_total, true)} />
+              {bill.tax_split_applied === "igst" ? (
+                <Row label={t.igst} value={rupee(bill.igst_total, true)} />
+              ) : (
+                <>
+                  <Row label={t.cgst} value={rupee(bill.cgst_total, true)} />
+                  <Row label={t.sgst} value={rupee(bill.sgst_total, true)} />
+                </>
+              )}
+            </div>
+            <div className="text-right">
+              <p className="text-[12px]">{t.grandTotal}</p>
+              <p className="text-[22px] font-semibold tabular text-ink">{rupee(bill.payable_rupees)}</p>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {blocked ? (
+        <p className="mt-3 rounded-2xl bg-[#FCE8E6] px-3 py-2 text-[13px] font-medium text-[#8C1D18]" data-testid="blocked-reason">
+          {t.blockedReason(bill.missing_names.join(", "))}
+        </p>
+      ) : null}
+
+      <div className="mt-4 flex gap-2" data-testid="bill-actions">
+        <button type="button" onClick={onSave} className="h-12 flex-1 rounded-2xl bg-ink text-[15px] font-semibold text-white" data-testid="save-bill">
+          {t.saveBill}
+        </button>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          disabled={blocked || count === 0}
+          className="hidden h-12 rounded-2xl border border-ink/15 px-6 text-[15px] font-semibold disabled:opacity-40 md:inline-flex md:items-center"
+          data-testid="print-bill"
+        >
+          {t.print}
+        </button>
+      </div>
+      <div className="mt-2 flex gap-2">
+        <button type="button" disabled={blocked || count === 0} onClick={onWhatsApp} className="h-10 flex-1 rounded-full text-[14px] font-semibold text-[#0E6B4E] disabled:opacity-40">
+          WhatsApp
+        </button>
+        <button type="button" disabled={blocked || count === 0} onClick={() => onShare(bill)} className="h-10 flex-1 rounded-full text-[14px] font-semibold text-ink-soft disabled:opacity-40">
+          {t.upiQr}
+        </button>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          disabled={blocked || count === 0}
+          className="h-10 flex-1 rounded-full text-[14px] font-semibold text-ink-soft disabled:opacity-40 md:hidden"
+        >
+          {t.print}
+        </button>
+      </div>
+      <button type="button" onClick={onToggleTyping} className="mt-2 text-[13px] font-medium text-ink-soft underline decoration-ink/20 underline-offset-4" data-testid="type-toggle">
+        {typing ? t.hideTyping : t.typeInstead}
+      </button>
+      {typing ? (
+        <form
+          className="mt-2 flex items-center gap-2 rounded-full bg-[#F6F1E8] p-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onSubmit();
+          }}
+        >
+          <input
+            autoFocus
+            value={text}
+            onChange={(event) => onText(event.target.value)}
+            placeholder={t.placeholder}
+            aria-label={t.placeholder}
+            className="h-11 min-w-0 flex-1 bg-transparent px-3 text-[16px] outline-none"
+            data-testid="utterance"
+          />
+          <button type="submit" className="grid h-11 w-11 place-items-center rounded-full bg-ink text-white" aria-label={t.send} disabled={busy}>
+            <SendIcon />
+          </button>
+        </form>
+      ) : null}
+    </section>
   );
 }
 
 function BillLineRow({
   line,
-  delay,
+  fresh,
   onRemove,
   onQty,
   onPrice,
@@ -657,7 +732,7 @@ function BillLineRow({
   onError,
 }: {
   line: Line;
-  delay?: number;
+  fresh: boolean;
   onRemove: (id: number) => void;
   onQty: (id: number, qty: string) => void;
   onPrice: (id: number, price: string) => void;
@@ -667,28 +742,19 @@ function BillLineRow({
 }) {
   const { t } = useLang();
   const [rate, setRate] = useState("");
-  const hold = useRef<number | null>(null);
   const [discountOpen, setDiscountOpen] = useState(lineHasDiscount(line));
-  useEffect(() => {
-    if (lineHasDiscount(line)) setDiscountOpen(true);
-  }, [line.discount_kind, line.discount_value]);
-
-  function clearHold() {
-    if (hold.current !== null) {
-      window.clearTimeout(hold.current);
-      hold.current = null;
-    }
-  }
   const [gst, setGst] = useState(line.gst_rate || "5");
   const [save, setSave] = useState(true);
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editingPrice, setEditingPrice] = useState(false);
   const [price, setPrice] = useState(line.unit_price);
-  const drag = useRef<{ x: number; dx: number } | null>(null);
-  const [shift, setShift] = useState(0);
   const valid = /^\d+(\.\d{1,2})?$/.test(rate.trim()) && Number(rate) > 0;
   const priceValid = /^\d+(\.\d{1,2})?$/.test(price.trim()) && Number(price) > 0;
+
+  useEffect(() => {
+    if (lineHasDiscount(line)) setDiscountOpen(true);
+  }, [line.discount_kind, line.discount_value]);
 
   function nudge(direction: number) {
     const next = Math.round((Number(line.qty) + direction) * 1000) / 1000;
@@ -716,183 +782,105 @@ function BillLineRow({
 
   return (
     <li
-      style={delay === undefined ? undefined : { animationDelay: `${delay}s` }}
-      className={`${delay === undefined ? "" : "bb-row-in "}relative overflow-hidden border-b border-dashed border-ink/10 pb-3 last:border-0 ${line.needs_rate ? "-mx-2 rounded-2xl border-l-4 border-l-[#D93025] bg-[#FEF4F3] px-2 pt-2" : ""}`}
+      className={`border-b border-dashed border-ink/10 py-3 last:border-0 ${line.needs_rate ? "rounded-2xl border-l-4 border-l-[#D93025] bg-[#FEF4F3] px-2" : ""} ${fresh ? "bb-row-in bb-line-flash" : ""}`}
       data-testid={line.needs_rate ? "line-needs-rate" : "bill-line"}
-      onPointerDown={(event) => {
-        if ((event.target as HTMLElement).closest("button, input, select, label")) return;
-        drag.current = { x: event.clientX, dx: 0 };
-        clearHold();
-        hold.current = window.setTimeout(() => setDiscountOpen(true), 450);
-      }}
-      onPointerMove={(event) => {
-        if (!drag.current) return;
-        if (Math.abs(event.clientX - drag.current.x) > 8) clearHold();
-        const dx = Math.min(0, event.clientX - drag.current.x);
-        drag.current.dx = dx;
-        setShift(Math.max(dx, -112));
-      }}
-      onPointerUp={() => {
-        clearHold();
-        if (drag.current && drag.current.dx < -72) onRemove(line.id);
-        drag.current = null;
-        setShift(0);
-      }}
-      onPointerCancel={() => {
-        clearHold();
-        drag.current = null;
-        setShift(0);
-      }}
-      onContextMenu={(event) => {
-        if ((event.target as HTMLElement).closest("input, select")) return;
-        event.preventDefault();
-        setDiscountOpen(true);
-      }}
     >
-      <div
-        className="pointer-events-none absolute inset-y-1 right-1 grid place-items-center"
-        aria-hidden
-      >
-        <span className="rounded-full bg-[#D93025] px-3 py-1 text-[12px] font-semibold text-white">{t.delete}</span>
-      </div>
-      <div
-        className={`bb-swipe relative flex items-start gap-3 ${line.needs_rate ? "bg-[#FEF4F3]" : "bg-white"}`}
-        style={{ transform: `translateX(${shift}px)` }}
-      >
-        <div className="flex h-11 items-center rounded-2xl bg-[#FFF4E2]">
-          <button
-            type="button"
-            className="h-11 w-10 text-[18px] font-semibold"
-            aria-label={`${t.decrease} ${line.name}`}
-            data-testid="qty-dec"
-            onClick={() => nudge(-1)}
-          >
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-semibold leading-tight">{line.name}</p>
+          <p className="text-[13px] text-ink-soft">
+            {qtyText(line.qty)} {unitLabel(line.unit)}
+          </p>
+        </div>
+        <p className={`tabular shrink-0 text-[15px] font-medium ${line.needs_rate ? "text-[#B3261E]" : ""}`}>
+          {line.gross ? rupee(line.gross) : t.notPriced}
+        </p>
+        <div className="flex h-10 items-center rounded-full border border-ink/10">
+          <button type="button" className="h-10 w-8 text-[16px]" aria-label={`${t.decrease} ${line.name}`} data-testid="qty-dec" onClick={() => nudge(-1)}>
             −
           </button>
-          <span className="min-w-5 text-center text-[15px] font-semibold tabular">{line.qty}</span>
-          <button
-            type="button"
-            className="h-11 w-10 text-[18px] font-semibold"
-            aria-label={`${t.increase} ${line.name}`}
-            data-testid="qty-inc"
-            onClick={() => nudge(1)}
-          >
+          <span className="min-w-4 text-center text-[14px] font-semibold tabular">{qtyText(line.qty)}</span>
+          <button type="button" className="h-10 w-8 text-[16px]" aria-label={`${t.increase} ${line.name}`} data-testid="qty-inc" onClick={() => nudge(1)}>
             +
           </button>
         </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-2">
-            <p className="font-semibold leading-tight">
-              {line.name}
-              {line.name_hi ? <span className="mt-0.5 block text-[13px] font-normal text-ink-soft">{line.name_hi}</span> : null}
-            </p>
-            <p className={`tabular shrink-0 font-medium ${line.needs_rate ? "text-[#B3261E]" : ""}`}>
-              {line.gross ? rupee(line.gross) : t.notPriced}
-            </p>
-          </div>
-          {line.needs_rate ? (
-            <div className="mt-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="relative">
-                  <span className="sr-only">{t.ratePlaceholder}</span>
-                  <input
-                    inputMode="decimal"
-                    value={rate}
-                    onChange={(event) => setRate(event.target.value)}
-                    onBlur={() => setTouched(true)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void commit();
-                    }}
-                    placeholder={t.ratePlaceholder}
-                    aria-invalid={!valid}
-                    aria-required
-                    data-testid="rate-input"
-                    className="h-10 w-28 rounded-xl border-2 border-[#D93025] bg-white px-3 text-[15px] tabular outline-none focus:ring-4 focus:ring-[#D93025]/15"
-                  />
-                </label>
-                <span className="text-[13px] text-ink-soft">/ {unitLabel(line.unit)}</span>
-                <select
-                  value={gst}
-                  onChange={(event) => setGst(event.target.value)}
-                  aria-label="GST"
-                  className="h-10 rounded-xl border border-ink/15 bg-white px-2 text-[14px]"
-                >
-                  {["0", "5", "12", "18"].map((value) => (
-                    <option key={value} value={value}>
-                      GST {value}%
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => void commit()}
-                  disabled={saving}
-                  className="h-10 rounded-full bg-ink px-4 text-[14px] font-semibold text-cream disabled:opacity-50"
-                >
-                  {t.setRate}
-                </button>
-              </div>
-              <p className="mt-1.5 flex items-center gap-1 text-[12px] font-semibold text-[#B3261E]" role="alert">
-                <span aria-hidden className="inline-block h-1.5 w-1.5 rounded-full bg-[#D93025]" />
-                {touched && rate.trim() && !valid ? t.rateInvalid : t.rateRequired}
-              </p>
-              <label className="mt-1.5 flex items-center gap-2 text-[13px] text-ink-soft">
-                <input type="checkbox" checked={save} onChange={(event) => setSave(event.target.checked)} className="h-4 w-4 accent-[#1F2A5C]" />
-                {t.saveToCatalogue}
-              </label>
-            </div>
-          ) : (
-            <div className="text-[13px] text-ink-soft">
-              {unitLabel(line.unit)} ·{" "}
-              {editingPrice ? (
-                <input
-                  autoFocus
-                  inputMode="decimal"
-                  value={price}
-                  aria-label={`${t.editPrice} ${line.name}`}
-                  data-testid="edit-price"
-                  onChange={(event) => setPrice(event.target.value)}
-                  onBlur={commitPrice}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") commitPrice();
-                  }}
-                  className="h-8 w-20 rounded-lg border border-ink/20 bg-white px-2 text-[16px] tabular text-ink outline-none"
-                />
-              ) : (
-                <button
-                  type="button"
-                  className="underline decoration-ink/30 decoration-dotted underline-offset-2"
-                  onClick={() => {
-                    setPrice(line.unit_price);
-                    setEditingPrice(true);
-                  }}
-                >
-                  {rupee(line.unit_price, true)}
-                </button>
-              )}{" "}
-              ·{" "}
-              <button
-                type="button"
-                className="underline decoration-ink/20 decoration-dotted underline-offset-2"
-                aria-expanded={discountOpen}
-                aria-label={t.lineDiscount}
-                onClick={() => setDiscountOpen((open) => !open)}
-              >
-                GST {line.gst_rate}%
-              </button>
-              {discountOpen ? <LineDiscount line={line} onLineDiscount={onLineDiscount} /> : null}
-            </div>
-          )}
-        </div>
         <button
           type="button"
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[20px] text-ink-soft hover:bg-cream"
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-xl text-[#D24B4B]"
           aria-label={`${t.remove} ${line.name}`}
           onClick={() => onRemove(line.id)}
         >
-          ×
+          <TrashIcon className="h-5 w-5" />
         </button>
       </div>
+      {line.needs_rate ? (
+        <div className="mt-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              inputMode="decimal"
+              value={rate}
+              onChange={(event) => setRate(event.target.value)}
+              onBlur={() => setTouched(true)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void commit();
+              }}
+              placeholder={t.ratePlaceholder}
+              aria-label={t.ratePlaceholder}
+              data-testid="rate-input"
+              className="h-10 w-28 rounded-xl border-2 border-[#D93025] bg-white px-3 text-[15px] tabular outline-none"
+            />
+            <select value={gst} onChange={(event) => setGst(event.target.value)} aria-label="GST" className="h-10 rounded-xl border border-ink/15 bg-white px-2 text-[14px]">
+              {["0", "5", "12", "18"].map((value) => (
+                <option key={value} value={value}>
+                  GST {value}%
+                </option>
+              ))}
+            </select>
+            <button type="button" onClick={() => void commit()} disabled={saving} className="h-10 rounded-full bg-ink px-4 text-[14px] font-semibold text-white disabled:opacity-50">
+              {t.setRate}
+            </button>
+          </div>
+          <p className="mt-1.5 text-[12px] font-semibold text-[#B3261E]">{touched && rate.trim() && !valid ? t.rateInvalid : t.rateRequired}</p>
+          <label className="mt-1.5 flex items-center gap-2 text-[13px] text-ink-soft">
+            <input type="checkbox" checked={save} onChange={(event) => setSave(event.target.checked)} className="h-4 w-4 accent-[#1F2A4D]" />
+            {t.saveToCatalogue}
+          </label>
+        </div>
+      ) : (
+        <p className="mt-1 text-[13px] text-ink-soft">
+          {editingPrice ? (
+            <input
+              autoFocus
+              inputMode="decimal"
+              value={price}
+              aria-label={`${t.editPrice} ${line.name}`}
+              data-testid="edit-price"
+              onChange={(event) => setPrice(event.target.value)}
+              onBlur={commitPrice}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") commitPrice();
+              }}
+              className="h-8 w-20 rounded-lg border border-ink/20 bg-white px-2 text-[16px] tabular text-ink outline-none"
+            />
+          ) : (
+            <button
+              type="button"
+              className="underline decoration-dotted underline-offset-2"
+              onClick={() => {
+                setPrice(line.unit_price);
+                setEditingPrice(true);
+              }}
+            >
+              {rupee(line.unit_price, true)}
+            </button>
+          )}
+          {" · "}
+          <button type="button" className="underline decoration-dotted underline-offset-2" aria-expanded={discountOpen} aria-label={t.lineDiscount} onClick={() => setDiscountOpen((open) => !open)}>
+            GST {line.gst_rate}%
+          </button>
+          {discountOpen ? <LineDiscount line={line} onLineDiscount={onLineDiscount} /> : null}
+        </p>
+      )}
     </li>
   );
 }
@@ -901,13 +889,13 @@ function lineHasDiscount(line: Line) {
   return line.discount_kind === "percent" && !!line.discount_value && line.discount_value !== "0";
 }
 
-function LineDiscount({
-  line,
-  onLineDiscount,
-}: {
-  line: Line;
-  onLineDiscount: (id: number, kind: string, value: string) => void;
-}) {
+function qtyText(qty: string) {
+  const amount = Number(qty);
+  if (!Number.isFinite(amount)) return qty;
+  return String(Math.round(amount * 1000) / 1000);
+}
+
+function LineDiscount({ line, onLineDiscount }: { line: Line; onLineDiscount: (id: number, kind: string, value: string) => void }) {
   const { t } = useLang();
   const [value, setValue] = useState(line.discount_kind === "percent" ? line.discount_value : "");
   useEffect(() => {
@@ -936,17 +924,9 @@ function LineDiscount({
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex justify-between">
+    <div className="flex justify-between gap-6">
       <span>{label}</span>
       <span className="tabular text-ink">{value}</span>
     </div>
-  );
-}
-
-export function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button type="button" onClick={onClick} className={`h-10 rounded-full px-3 text-[14px] font-medium ${active ? "bg-ink text-cream" : "bg-cream text-ink"}`}>
-      {children}
-    </button>
   );
 }

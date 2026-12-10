@@ -30,6 +30,15 @@ export type Customer = {
   state: string;
 };
 
+export type CustomerRecord = Customer & {
+  bill_count: number;
+  last_bill_id: number | null;
+  last_at: string;
+  last_day_label: string;
+  last_time_label: string;
+  last_payable: string;
+};
+
 export type Bill = {
   id: number;
   created_at: string;
@@ -83,6 +92,7 @@ export type Effect = {
   unit?: string | null;
   heard?: string;
   line_id?: number;
+  item_id?: number;
   candidates?: Candidate[];
   speech?: string;
   kind?: string;
@@ -134,4 +144,4 @@ export type AppConfig = {
   languages?: string[];
 };
 
-export type Screen = "billing" | "catalogue" | "history" | "layout";
+export type Screen = "billing" | "catalogue" | "customers" | "history" | "reports" | "layout";
