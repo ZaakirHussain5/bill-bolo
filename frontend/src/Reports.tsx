@@ -3,7 +3,7 @@ import { useLang } from "./i18n";
 export function Reports() {
   const { t } = useLang();
   return (
-    <div className="grid min-h-0 flex-1 place-items-center px-4 pb-28" data-testid="reports-page">
+    <div className="grid min-h-0 w-full min-w-0 flex-1 place-items-center px-4 pb-28" data-testid="reports-page">
       <div className="w-full max-w-md rounded-[32px] bg-white px-8 py-10 text-center shadow-paper">
         <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.reportsTitle}</p>
         <h2 className="mt-2 text-[32px] font-semibold tracking-tight">{t.reportsSoon}</h2>

@@ -27,7 +27,7 @@ export function CustomersPage({
   }, [query, onError, t.genericError]);
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-28 pt-2 md:px-6 lg:px-8" data-testid="customers-page">
+    <div className="min-h-0 w-full min-w-0 flex-1 overflow-y-auto px-4 pb-28 pt-2 md:px-6 lg:px-8" data-testid="customers-page">
       <div className="mx-auto max-w-3xl">
         <h2 className="text-[28px] font-semibold tracking-tight">{t.customersTitle}</h2>
         <input

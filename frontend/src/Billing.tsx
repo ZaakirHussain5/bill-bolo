@@ -408,7 +408,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
   const status = working ? t.processing : voice.active ? t.listeningNow : t.tapToTalk;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pb-28 pt-1 md:overflow-hidden md:px-6 md:pb-32 lg:px-8" data-testid="billing-screen">
+    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pb-28 pt-1 md:overflow-hidden md:px-6 md:pb-32 lg:px-8" data-testid="billing-screen">
       <p className="sr-only" data-testid="voice-status" aria-live="polite">
         {status}
       </p>
@@ -462,7 +462,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
         />
       ) : null}
 
-      <div className="grid items-start gap-3 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] md:items-stretch md:gap-4 md:overflow-hidden">
+      <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] md:items-stretch md:gap-4 md:overflow-hidden">
         <BillingCatalogue items={catalogue} flashId={flashItem} onAdd={(item, qty) => void addCatalogueItem(item, qty)} onDragChange={setDragOver} />
         <BillCard
           bill={shown}
@@ -553,7 +553,7 @@ function BillCard({
   const count = bill.lines.length;
   const blocked = bill.missing_rates > 0;
   return (
-    <section className={`rounded-[28px] bg-white p-4 shadow-paper md:min-h-0 md:overflow-y-auto md:p-5 ${dragOver ? "ring-2 ring-marigold" : ""}`} data-drop="bill">
+    <section className={`min-w-0 max-w-full rounded-[28px] bg-white p-4 shadow-paper md:min-h-0 md:overflow-y-auto md:p-5 ${dragOver ? "ring-2 ring-marigold" : ""}`} data-drop="bill">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-[11px] font-semibold tracking-[0.16em] text-ink-soft">{t.total}</p>

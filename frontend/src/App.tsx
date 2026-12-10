@@ -169,7 +169,7 @@ export function App() {
   return (
     <LangContext.Provider value={langValue}>
       <div className="min-h-dvh text-ink">
-        <div className="no-print relative z-10 mx-auto flex h-dvh w-full max-w-[440px] flex-col md:max-w-none">
+        <div className="no-print relative z-10 mx-auto flex h-dvh w-full min-w-0 max-w-[440px] flex-col md:max-w-none">
           <header className="flex items-center gap-3 px-4 pb-2 pt-[max(12px,env(safe-area-inset-top))] md:mx-auto md:w-full md:max-w-[1180px] md:px-6 md:py-4 lg:px-8">
             <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-marigold text-white shadow-mic">
               <MicIcon className="h-5 w-5" />
@@ -201,7 +201,7 @@ export function App() {
             </div>
           ) : null}
 
-          <main className="flex min-h-0 flex-1 flex-col md:mx-auto md:w-full md:max-w-[1180px]">
+          <main className="flex min-h-0 w-full min-w-0 flex-1 flex-col md:mx-auto md:max-w-[1180px]">
             {!ready || !bill || !config ? (
               <div className="grid flex-1 place-items-center text-ink-soft">{t.loading}</div>
             ) : (

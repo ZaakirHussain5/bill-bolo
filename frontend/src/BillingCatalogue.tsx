@@ -82,7 +82,7 @@ export function BillingCatalogue({
   }
 
   return (
-    <section className="rounded-[28px] bg-white p-4 shadow-paper md:flex md:min-h-0 md:flex-col md:overflow-hidden md:p-5" data-testid="billing-catalogue">
+    <section className="min-w-0 max-w-full rounded-[28px] bg-white p-4 shadow-paper md:flex md:min-h-0 md:flex-col md:overflow-hidden md:p-5" data-testid="billing-catalogue">
       <h2 className="hidden text-[18px] font-semibold md:block">{t.catalogueTitle}</h2>
       <label className="mt-0 block md:mt-3">
         <span className="sr-only">{t.searchItems}</span>
@@ -94,7 +94,7 @@ export function BillingCatalogue({
           data-testid="billing-search"
         />
       </label>
-      <div className="bb-scroll mt-3 flex gap-2 overflow-x-auto pb-1">
+      <div className="bb-scroll mt-3 flex min-w-0 max-w-full gap-2 overflow-x-auto pb-1">
         {FILTERS.map((id) => (
           <button
             key={id}
@@ -137,7 +137,7 @@ export function BillingCatalogue({
         ))}
       </ul>
 
-      <ul className="mt-3 flex gap-2 overflow-x-auto pb-1 md:hidden" data-hscroll data-testid="catalogue-strip">
+      <ul className="mt-3 flex min-w-0 max-w-full gap-2 overflow-x-auto pb-1 md:hidden" data-hscroll data-testid="catalogue-strip">
         {shown.map((item) => {
           const open = openId === item.id;
           return (

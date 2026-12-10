@@ -57,7 +57,7 @@ export function Catalogue({ onError }: { onError: (message: string) => void }) {
   }, [items, query, filter]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col">
       <div className="px-4 pb-2 md:flex md:items-center md:gap-4 md:px-6 lg:px-8">
         <input
           value={query}
@@ -66,7 +66,7 @@ export function Catalogue({ onError }: { onError: (message: string) => void }) {
           aria-label="Catalogue search"
           className="h-12 w-full rounded-full bg-white px-4 text-[16px] shadow-paper outline-none md:max-w-[360px]"
         />
-        <div className="mt-3 flex gap-2 overflow-x-auto pb-1 md:mt-0 md:flex-wrap md:overflow-visible">
+        <div className="mt-3 flex min-w-0 max-w-full gap-2 overflow-x-auto pb-1 md:mt-0 md:flex-wrap md:overflow-visible">
           {FILTERS.map(([id, label]) => (
             <button
               key={id}

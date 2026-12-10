@@ -31,10 +31,14 @@ export function CustomerBar({
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<CustomerRecord[]>([]);
   const [saving, setSaving] = useState(false);
+  const queued = useRef<Customer | null>(null);
+  const running = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (running.current) return;
+    draftRef.current = saved;
     setDraft(saved);
     setQuery(formatPhone(saved.phone));
   }, [signature]);
@@ -58,20 +62,32 @@ export function CustomerBar({
   }, []);
 
   async function commit(next: Customer) {
-    const phone = next.phone.replace(/\D/g, "");
-    const cleaned = { ...next, phone };
-    if (phone && !/^[6-9]\d{9}$/.test(phone)) {
-      onError(t.saveFailed);
-      return;
-    }
+    queued.current = next;
+    if (running.current) return;
+    running.current = true;
     setSaving(true);
     try {
-      await onSave(cleaned);
-    } catch (error) {
-      onError(error instanceof Error ? error.message : t.saveFailed);
-      setDraft(saved);
-      setQuery(formatPhone(saved.phone));
+      while (queued.current) {
+        const snapshot = queued.current;
+        queued.current = null;
+        const phone = snapshot.phone.replace(/\D/g, "");
+        const cleaned = { ...snapshot, phone };
+        if (phone && !/^[6-9]\d{9}$/.test(phone)) {
+          onError(t.saveFailed);
+          continue;
+        }
+        try {
+          await onSave(cleaned);
+        } catch (error) {
+          onError(error instanceof Error ? error.message : t.saveFailed);
+          draftRef.current = saved;
+          setDraft(saved);
+          setQuery(formatPhone(saved.phone));
+          queued.current = null;
+        }
+      }
     } finally {
+      running.current = false;
       setSaving(false);
     }
   }
@@ -104,7 +120,11 @@ export function CustomerBar({
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
-                setDraft((current) => ({ ...current, phone: event.target.value }));
+                setDraft((current) => {
+                  const next = { ...current, phone: event.target.value };
+                  draftRef.current = next;
+                  return next;
+                });
                 setOpen(true);
               }}
               onFocus={() => setOpen(true)}
@@ -174,7 +194,13 @@ export function CustomerBar({
           <input
             ref={nameRef}
             value={draft.name}
-            onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
+            onChange={(event) =>
+              setDraft((current) => {
+                const next = { ...current, name: event.target.value };
+                draftRef.current = next;
+                return next;
+              })
+            }
             onBlur={() => {
               const next = draftRef.current;
               if (next.name === saved.name) return;
@@ -189,7 +215,13 @@ export function CustomerBar({
         <Field label={t.gstinOptional}>
           <input
             value={draft.gstin}
-            onChange={(event) => setDraft((current) => ({ ...current, gstin: event.target.value.toUpperCase() }))}
+            onChange={(event) =>
+              setDraft((current) => {
+                const next = { ...current, gstin: event.target.value.toUpperCase() };
+                draftRef.current = next;
+                return next;
+              })
+            }
             onBlur={() => {
               const next = draftRef.current;
               if (next.gstin === saved.gstin) return;
