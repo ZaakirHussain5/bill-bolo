@@ -192,6 +192,23 @@ PYTHONPATH=backend python scripts/whatsapp_sim.py
 
 That posts signed voice-note and text webhooks, stubs transcription, and prints the replies. `POST /api/whatsapp/simulate` does the same over HTTP when `WHATSAPP_SIMULATOR=1`. Leave that off in production. The public privacy policy is `/privacy` and the terms are `/terms`. Meta asks for the privacy policy URL when the app is published. After this branch is on `main`, that URL is `https://bill-bolo.vercel.app/privacy`.
 
+### WhatsApp orders view
+
+Every bill priced from a WhatsApp message is saved as an order (`wa_orders`) before any reply goes out, so the web app can show it even while replies cannot reach phones. The counter's **WhatsApp** tab (in **More** on a phone) polls `GET /api/whatsapp/orders` every 3 seconds and highlights new orders.
+
+- Stored per order: source, masked sender (`+91 98••• ••232`), voice or text, time, bill number, items with qty, rate and amount, total, and delivery state. The full phone number and the speech transcript are not stored.
+- Delivery state: `sending` → `accepted` (Meta returned a message id) → `sent` / `delivered` / `read` from Meta's status webhooks, or `failed` with Meta's error code. A failed reply is recorded and not retried, so a bill is never sent twice.
+- Logs: Meta's message id on every accepted send, and Meta's error body on a failed one, with the token and anything token-shaped redacted.
+- Who can read it: any signed-in shop (demo sign-in makes a new user each time, and one WhatsApp number serves the shop). Orders are scoped to `WHATSAPP_PHONE_NUMBER_ID`. `WHATSAPP_ORDERS_VIEWERS` narrows it to a list of sign-in emails.
+- Storage: the app database. **On Vercel this needs `DATABASE_URL` (Postgres).** Without it, the webhook's instance and the page's instance can each have their own `/tmp` SQLite file, so orders may not show up. `/api/whatsapp/health` reports `"durable": true` once Postgres is in use. `POSTGRES_URL` is accepted too.
+
+| Variable | Required | Default | What it does |
+| --- | --- | --- | --- |
+| `WHATSAPP_DISPLAY_NUMBER` | optional | empty | The shop's WhatsApp number as customers dial it, shown in the empty state. Not a secret. |
+| `WHATSAPP_REPLIES_LIVE` | optional | empty | Set to `1` once Meta business verification clears, to hide the "replies paused" note. |
+| `WHATSAPP_ORDERS_VIEWERS` | optional | empty | Comma-separated sign-in emails allowed to read WhatsApp orders. Empty means any signed-in shop. |
+
+
 | Variable | Required | Default | What it does |
 | --- | --- | --- | --- |
 | `WHATSAPP_VERIFY_TOKEN` | for the live webhook | empty | The verify token you type in the Meta dashboard. `GET /api/whatsapp/webhook` echoes `hub.challenge` only when this matches. |

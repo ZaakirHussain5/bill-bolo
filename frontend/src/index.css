@@ -164,6 +164,13 @@ html[lang="hi"] [class*="tracking-"] {
   50% { opacity: 1; }
 }
 
+@keyframes bb-wa-new {
+  0% { background-color: #fff3df; transform: translateY(-6px); opacity: 0.4; }
+  18% { transform: translateY(0); opacity: 1; }
+  100% { background-color: #ffffff; }
+}
+.bb-wa-new { animation: bb-wa-new 2.4s ease-out both; }
+
 .bb-cat-flash { box-shadow: inset 0 0 0 2px rgba(242, 164, 58, 0.85); }
 
 .bb-provisional { opacity: 0.62; }
@@ -194,7 +201,7 @@ html[lang="hi"] [class*="tracking-"] {
 .bb-swipe { transition: transform 0.18s ease; }
 
 @media (prefers-reduced-motion: reduce) {
-  .bb-ripple, .bb-eq, .bb-row-in, .bb-pop, .bb-wave, .bb-dot, .bb-bar, .bb-line-flash, .bb-listen-glow, .bb-shimmer,
+  .bb-ripple, .bb-eq, .bb-row-in, .bb-wa-new, .bb-pop, .bb-wave, .bb-dot, .bb-bar, .bb-line-flash, .bb-listen-glow, .bb-shimmer,
   .animate-ping, .animate-pulse { animation: none !important; }
   .bb-provisional { opacity: 0.72; }
   .bb-swipe { transition: none; }

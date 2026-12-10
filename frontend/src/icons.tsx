@@ -72,6 +72,15 @@ export function ChartIcon({ className = "h-5 w-5" }: Props) {
   );
 }
 
+export function ChatIcon({ className = "h-5 w-5" }: Props) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+      <path d="M4.5 19.5l1.2-3.6A7.8 7.8 0 1 1 8.6 18.6z" strokeLinejoin="round" />
+      <path d="M9.4 8.6c.2-.4.6-.4.8 0l.6 1.3c.1.3 0 .5-.2.7l-.4.4c.5 1 1.3 1.8 2.3 2.3l.4-.4c.2-.2.5-.3.7-.2l1.3.6c.4.2.4.6 0 .8-.6.5-1.4.8-2.2.5a7 7 0 0 1-3.8-3.8c-.3-.8 0-1.6.5-2.2z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function MoreIcon({ className = "h-5 w-5" }: Props) {
   return (
     <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden>

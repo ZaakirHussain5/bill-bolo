@@ -15,12 +15,13 @@ import threading
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from sqlalchemy import String, Text
+from sqlalchemy import Integer, String, Text, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from app.billing import now_iso
 from app.whatsapp.config import env
+from app.whatsapp.orders import next_state
 
 log = logging.getLogger("billbolo.whatsapp")
 
@@ -47,6 +48,14 @@ class Store(Protocol):
     def fail(self, message_id: str) -> None: ...
 
     def next_bill_number(self) -> int: ...
+
+    def record_order(self, order: dict) -> None: ...
+
+    def set_delivery(self, order_id: str, status: str, error: str = "", wamids: tuple[str, ...] = ()) -> None: ...
+
+    def apply_status(self, wamid: str, status: str, error: str = "") -> str | None: ...
+
+    def list_orders(self, shop: str, limit: int = 50) -> list[dict]: ...
 
 
 class WaBase(DeclarativeBase):
@@ -76,6 +85,71 @@ class MetaRow(WaBase):
     value: Mapped[str] = mapped_column(Text, default="")
 
 
+class OrderRow(WaBase):
+    """A bill that came in on WhatsApp. Masked sender only; no transcript."""
+
+    __tablename__ = "wa_orders"
+
+    id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    shop: Mapped[str] = mapped_column(String(64), default="default", index=True)
+    sender_masked: Mapped[str] = mapped_column(String(40), default="")
+    kind: Mapped[str] = mapped_column(String(16), default="voice")
+    created_at: Mapped[str] = mapped_column(String(40), default="", index=True)
+    bill_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    items: Mapped[str] = mapped_column(Text, default="[]")
+    unpriced: Mapped[str] = mapped_column(Text, default="[]")
+    total: Mapped[str] = mapped_column(String(32), default="0.00")
+    customer_name: Mapped[str] = mapped_column(String(160), default="")
+    delivery: Mapped[str] = mapped_column(String(16), default="sending")
+    delivery_error: Mapped[str] = mapped_column(String(300), default="")
+    delivery_at: Mapped[str] = mapped_column(String(40), default="")
+
+
+class OrderMessageRow(WaBase):
+    """Meta message ids of the replies for an order, so status callbacks find it."""
+
+    __tablename__ = "wa_order_messages"
+
+    wamid: Mapped[str] = mapped_column(String(200), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(160), index=True)
+
+
+_ORDER_FIELDS = (
+    "shop",
+    "sender_masked",
+    "kind",
+    "created_at",
+    "bill_number",
+    "items",
+    "unpriced",
+    "total",
+    "customer_name",
+    "delivery",
+    "delivery_error",
+    "delivery_at",
+)
+
+
+def _order_values(order: dict) -> dict:
+    out = {}
+    for key in _ORDER_FIELDS:
+        value = order.get(key)
+        if key in {"items", "unpriced"} and not isinstance(value, str):
+            value = json.dumps(value or [], ensure_ascii=False, default=str)
+        if value is None and key != "bill_number":
+            value = ""
+        out[key] = value
+    out["shop"] = out.get("shop") or "default"
+    out["delivery"] = out.get("delivery") or "sending"
+    out["kind"] = out.get("kind") or "voice"
+    out["delivery_error"] = (out.get("delivery_error") or "")[:300]
+    return out
+
+
+def _row_dict(row: OrderRow) -> dict:
+    return {"id": row.id, **{key: getattr(row, key) for key in _ORDER_FIELDS}}
+
+
 def _stale(started_at: str) -> bool:
     try:
         started = datetime.fromisoformat(started_at)
@@ -91,6 +165,8 @@ class MemoryStore:
         self._convs: dict[str, dict] = {}
         self._messages: dict[str, dict] = {}
         self._bill_no = 0
+        self._orders: dict[str, dict] = {}
+        self._order_msgs: dict[str, str] = {}
 
     def backend(self) -> str:
         return "memory"
@@ -130,6 +206,52 @@ class MemoryStore:
         with self._lock:
             self._bill_no += 1
             return self._bill_no
+
+    def record_order(self, order: dict) -> None:
+        with self._lock:
+            self._orders[str(order["id"])] = {"id": str(order["id"]), **_order_values(order)}
+
+    def set_delivery(self, order_id: str, status: str, error: str = "", wamids: tuple[str, ...] = ()) -> None:
+        with self._lock:
+            row = self._orders.get(order_id)
+            if row is None:
+                return
+            for wamid in wamids:
+                if wamid:
+                    self._order_msgs[wamid] = order_id
+            _move(row, status, error)
+
+    def apply_status(self, wamid: str, status: str, error: str = "") -> str | None:
+        with self._lock:
+            order_id = self._order_msgs.get(wamid)
+            row = self._orders.get(order_id or "")
+            if row is None:
+                return None
+            _move(row, status, error)
+            return order_id
+
+    def list_orders(self, shop: str, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = [copy.deepcopy(row) for row in self._orders.values() if row.get("shop") == (shop or "default")]
+        rows.sort(key=lambda row: (row.get("created_at") or "", row["id"]), reverse=True)
+        return rows[: max(1, limit)]
+
+
+def _move(row, status: str, error: str) -> None:
+    """Advance an order's delivery state on a dict or an OrderRow."""
+    get = row.get if isinstance(row, dict) else lambda key, default="": getattr(row, key, default)
+    current = get("delivery", "sending") or "sending"
+    nxt = next_state(current, status)
+    if nxt == current and not (status == "failed" and error):
+        return
+    values = {"delivery": nxt, "delivery_at": now_iso()}
+    if nxt == "failed":
+        values["delivery_error"] = (error or get("delivery_error", "") or "")[:300]
+    for key, value in values.items():
+        if isinstance(row, dict):
+            row[key] = value
+        else:
+            setattr(row, key, value)
 
 
 class SqlStore:
@@ -216,6 +338,54 @@ class SqlStore:
                     row.value = str(number)
                 db.commit()
                 return number
+
+    def record_order(self, order: dict) -> None:
+        order_id = str(order["id"])
+        values = _order_values(order)
+        with self._session() as db:
+            row = db.get(OrderRow, order_id)
+            if row is None:
+                db.add(OrderRow(id=order_id, **values))
+            else:
+                for key, value in values.items():
+                    setattr(row, key, value)
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+
+    def set_delivery(self, order_id: str, status: str, error: str = "", wamids: tuple[str, ...] = ()) -> None:
+        with self._session() as db:
+            row = db.get(OrderRow, order_id)
+            if row is None:
+                return
+            for wamid in wamids:
+                if wamid and db.get(OrderMessageRow, wamid) is None:
+                    db.add(OrderMessageRow(wamid=wamid, order_id=order_id))
+            _move(row, status, error)
+            db.commit()
+
+    def apply_status(self, wamid: str, status: str, error: str = "") -> str | None:
+        with self._session() as db:
+            link = db.get(OrderMessageRow, wamid)
+            if link is None:
+                return None
+            row = db.get(OrderRow, link.order_id)
+            if row is None:
+                return None
+            _move(row, status, error)
+            db.commit()
+            return row.id
+
+    def list_orders(self, shop: str, limit: int = 50) -> list[dict]:
+        with self._session() as db:
+            rows = db.scalars(
+                select(OrderRow)
+                .where(OrderRow.shop == (shop or "default"))
+                .order_by(OrderRow.created_at.desc(), OrderRow.id.desc())
+                .limit(max(1, limit))
+            ).all()
+            return [_row_dict(row) for row in rows]
 
 
 def open_store() -> Store:

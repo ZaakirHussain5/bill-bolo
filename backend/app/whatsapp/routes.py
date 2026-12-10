@@ -4,23 +4,31 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.db import get_db
 
 from app.i18n import normalize_lang
 from app.whatsapp.config import (
     allow_unsigned,
     app_secret,
     configured,
+    display_number,
+    orders_shop,
+    orders_viewers,
     process_inline,
+    replies_live,
     shop_lang,
     simulator_enabled,
     verify_token,
 )
 from app.whatsapp.deps import get_deps
-from app.whatsapp.flow import process_batch, run_simulation
-from app.whatsapp.payloads import iter_messages
+from app.whatsapp.flow import apply_statuses, process_batch, run_simulation
+from app.whatsapp.orders import public_order
+from app.whatsapp.payloads import iter_messages, iter_statuses
 from app.whatsapp.signature import signatures_match
 from app.whatsapp.store import canon_phone
 
@@ -92,6 +100,10 @@ async def receive_webhook(request: Request, background: BackgroundTasks):
             process_batch(fresh)
         else:
             background.add_task(process_batch, fresh)
+    statuses = iter_statuses(payload)
+    if statuses:
+        # Small row updates. Done before the 200 so the orders view sees them on its next poll.
+        apply_statuses(statuses, deps)
     return {"ok": True}
 
 
@@ -101,9 +113,48 @@ def health():
     return {
         "ok": True,
         "state": deps.store.backend(),
+        "durable": deps.store.backend() == "postgres",
         "language": shop_lang(),
         "configured": configured(),
         "simulator": simulator_enabled(),
+    }
+
+
+@router.get("/orders")
+def list_orders(
+    response: Response,
+    limit: int = Query(30, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    """Bills that came in on this shop's WhatsApp number, newest first.
+
+    Any signed-in shop can read them (the demo sign-in makes a new user each
+    time, and one WhatsApp number serves the shop). WHATSAPP_ORDERS_VIEWERS
+    narrows that to a list of emails. Senders are masked; no transcript is kept.
+    """
+    from app.billing import acting_user_id
+    from app.models import User
+
+    user_id = acting_user_id(db)
+    if user_id is None:
+        raise HTTPException(401, "Sign in to see WhatsApp orders")
+    viewers = orders_viewers()
+    if viewers:
+        user = db.get(User, user_id)
+        if user is None or (user.email or "").lower() not in viewers:
+            raise HTTPException(403, "WhatsApp orders are limited to the shop owner")
+    # Release this read transaction; the store reads on its own connection.
+    db.rollback()
+    deps = get_deps()
+    rows = deps.store.list_orders(orders_shop(), limit)
+    backend = deps.store.backend()
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "orders": [public_order(row) for row in rows],
+        "storage": backend,
+        "durable": backend == "postgres",
+        "replies_live": replies_live(),
+        "number": display_number(),
     }
 
 

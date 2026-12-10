@@ -51,3 +51,24 @@ def process_inline() -> bool:
 
 def configured() -> bool:
     return bool(access_token() and phone_number_id())
+
+
+def orders_shop() -> str:
+    """Orders belong to the WhatsApp number that received them."""
+    return phone_number_id() or "default"
+
+
+def display_number() -> str:
+    """The shop's WhatsApp number as customers dial it. Optional, not a secret."""
+    return env("WHATSAPP_DISPLAY_NUMBER")
+
+
+def replies_live() -> bool:
+    """Set to 1 once Meta business verification clears and replies reach phones."""
+    return env("WHATSAPP_REPLIES_LIVE") == "1"
+
+
+def orders_viewers() -> set[str]:
+    """Optional allowlist of sign-in emails for the orders view. Empty means any signed-in shop."""
+    raw = env("WHATSAPP_ORDERS_VIEWERS")
+    return {part.strip().lower() for part in raw.split(",") if part.strip()}
