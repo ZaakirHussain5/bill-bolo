@@ -166,14 +166,37 @@ html[lang="hi"] [class*="tracking-"] {
 
 .bb-cat-flash { box-shadow: inset 0 0 0 2px rgba(242, 164, 58, 0.85); }
 
+.bb-provisional { opacity: 0.62; }
+.bb-provisional .font-semibold,
+.bb-provisional .tabular {
+  background-image: linear-gradient(90deg, transparent, rgba(242, 164, 58, 0.45), transparent);
+  background-size: 200% 100%;
+  animation: bb-shimmer 1.1s ease-in-out infinite;
+}
+@keyframes bb-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+.bb-dragging, .bb-dragging * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.bb-dragging input, .bb-dragging textarea, .bb-dragging select {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .bb-scroll { scrollbar-width: none; }
 .bb-scroll::-webkit-scrollbar { display: none; }
 
 .bb-swipe { transition: transform 0.18s ease; }
 
 @media (prefers-reduced-motion: reduce) {
-  .bb-ripple, .bb-eq, .bb-row-in, .bb-pop, .bb-wave, .bb-dot, .bb-bar, .bb-line-flash, .bb-listen-glow,
+  .bb-ripple, .bb-eq, .bb-row-in, .bb-pop, .bb-wave, .bb-dot, .bb-bar, .bb-line-flash, .bb-listen-glow, .bb-shimmer,
   .animate-ping, .animate-pulse { animation: none !important; }
+  .bb-provisional { opacity: 0.72; }
   .bb-swipe { transition: none; }
   .bb-bar { height: 14px; }
   .bb-listen-glow { opacity: 0.72; }

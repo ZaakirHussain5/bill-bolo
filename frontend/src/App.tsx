@@ -338,33 +338,47 @@ function BottomNav({
   const { t } = useLang();
   const [hover, setHover] = useState(false);
   const [held, setHeld] = useState(false);
-  const [intro, setIntro] = useState(false);
   const long = useRef(false);
   const timer = useRef<number | null>(null);
+  const hideHeld = useRef<number | null>(null);
   const suppress = useRef(false);
+  const micBtn = useRef<HTMLButtonElement>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const [tipBox, setTipBox] = useState<{ left: number; top: number; arrow: number; width: number } | null>(null);
+
+  const hint = hover || held;
 
   useEffect(() => {
-    let seen = false;
-    try {
-      seen = localStorage.getItem("billbolo.micTip") === "1";
-    } catch {
-      seen = true;
+    if (!hint) {
+      setTipBox(null);
+      return;
     }
-    if (seen) return;
-    try {
-      localStorage.setItem("billbolo.micTip", "1");
-    } catch {
-      /* private mode */
+    function place() {
+      const button = micBtn.current;
+      if (!button) return;
+      const rect = button.getBoundingClientRect();
+      const width = Math.min(220, window.innerWidth - 16);
+      const left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 8));
+      const top = Math.max(8, rect.top - 72);
+      setTipBox({ left, top, arrow: rect.left + rect.width / 2 - left, width });
     }
-    const show = window.setTimeout(() => setIntro(true), 600);
-    const hide = window.setTimeout(() => setIntro(false), 6200);
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
     return () => {
-      window.clearTimeout(show);
-      window.clearTimeout(hide);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
     };
-  }, []);
+  }, [hint]);
 
-  const hint = (hover || held || intro) && !listening;
+  useEffect(() => {
+    if (!hint || !tipBox) return;
+    const tip = tipRef.current;
+    const button = micBtn.current;
+    if (!tip || !button) return;
+    const top = Math.max(8, button.getBoundingClientRect().top - tip.offsetHeight - 12);
+    if (Math.abs(top - tipBox.top) > 1) setTipBox({ ...tipBox, top });
+  }, [hint, tipBox]);
   const moreActive = MORE.includes(screen);
 
   return (
@@ -389,17 +403,8 @@ function BottomNav({
           <NavButton id="catalogue" label={t.tabCatalogue} icon={<ShelfIcon />} active={screen === "catalogue"} onClick={() => onNavigate("catalogue")} />
           <NavButton id="customers" label={t.tabCustomers} icon={<PersonIcon />} active={screen === "customers"} onClick={() => onNavigate("customers")} className="hidden md:flex" />
           <div className="relative flex justify-center">
-            {hint ? (
-              <div
-                role="tooltip"
-                data-testid="mic-hint"
-                className="absolute bottom-[calc(100%+10px)] left-1/2 z-10 w-max max-w-[230px] -translate-x-1/2 rounded-2xl bg-ink px-3 py-2 text-center text-cream shadow-paper"
-              >
-                <p className="text-[11px] text-cream/70">{t.trySaying}</p>
-                <p className="text-[13px] font-semibold leading-snug">{t.micExample}</p>
-              </div>
-            ) : null}
             <button
+              ref={micBtn}
               type="button"
               data-testid="mic"
               aria-pressed={listening}
@@ -420,10 +425,8 @@ function BottomNav({
                 if (timer.current) window.clearTimeout(timer.current);
                 if (long.current) {
                   suppress.current = true;
-                  window.setTimeout(() => {
-                    suppress.current = false;
-                    setHeld(false);
-                  }, 1600);
+                  if (hideHeld.current) window.clearTimeout(hideHeld.current);
+                  hideHeld.current = window.setTimeout(() => setHeld(false), 2500);
                 }
               }}
               onPointerCancel={() => {
@@ -432,7 +435,11 @@ function BottomNav({
                 setHeld(false);
               }}
               onClick={() => {
-                if (suppress.current || long.current) return;
+                setHeld(false);
+                if (suppress.current) {
+                  suppress.current = false;
+                  return;
+                }
                 onMic();
               }}
               className="relative -mt-6 grid h-16 w-16 place-items-center rounded-full bg-marigold text-white shadow-mic md:-mt-8 md:h-[68px] md:w-[68px]"
@@ -455,6 +462,23 @@ function BottomNav({
           </button>
         </div>
       </nav>
+      {hint && tipBox ? (
+        <div
+          role="tooltip"
+          ref={tipRef}
+          data-testid="mic-hint"
+          className="pointer-events-none fixed z-[70] rounded-2xl bg-ink px-3 py-2 text-center text-cream shadow-paper"
+          style={{ left: tipBox.left, top: tipBox.top, width: tipBox.width }}
+        >
+          <p className="text-[11px] text-cream/70">{t.trySaying}</p>
+          <p className="text-[13px] font-semibold leading-snug">{t.micExample}</p>
+          <span
+            aria-hidden
+            className="absolute top-full h-2.5 w-2.5 -translate-x-1/2 -translate-y-1 rotate-45 bg-ink"
+            style={{ left: tipBox.arrow }}
+          />
+        </div>
+      ) : null}
     </>
   );
 }

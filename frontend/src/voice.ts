@@ -5,9 +5,9 @@ export const SILENCE_MS = 2000;
 /** Server recording: a pause this long ends the session and uploads the tail. */
 export const SERVER_SILENCE_MS = 2000;
 /** How long a stable browser transcript waits before a clause can be committed. */
-export const SETTLED_MS = 700;
+export const SETTLED_MS = 350;
 /** While server speech continues, transcribe the audio so far about this often. */
-export const CHUNK_MS = 1600;
+export const CHUNK_MS = 900;
 
 const MIN_LEVEL = 0.012;
 const NOISE_FACTOR = 3;
@@ -140,8 +140,7 @@ export function useVoice({ mode, locale, onPartial, onAudioChunk, onError, onEmp
       if (fullText()) {
         heardSpeech.current = true;
         setState("hearing");
-        const stable = buffer.current.final.trim();
-        if (stable) handlers.current.onPartial(stable, { final: false, settled: false, weak: false });
+        handlers.current.onPartial(fullText(), { final: false, settled: false, weak: false });
         arm();
       }
     };

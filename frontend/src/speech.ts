@@ -1,22 +1,58 @@
-/** Speak a reply. English uses an en-IN voice; Hinglish and Hindi use hi-IN. */
+import { api } from "./api";
+import { rankVoices } from "./voices";
+
+const spoken = new Map<string, string>();
+const SPOKEN_MAX = 40;
+
+/** Speak a reply. A server voice is used when it is configured; otherwise the best browser voice. */
 export function speak(text: string, locale = "en-IN"): Promise<void> {
-  if (!text || typeof window === "undefined" || !("speechSynthesis" in window)) return Promise.resolve();
+  const phrase = text.trim();
+  if (!phrase || typeof window === "undefined") return Promise.resolve();
+  return speakServer(phrase, locale).catch(() => speakBrowser(phrase, locale));
+}
+
+async function speakServer(text: string, locale: string): Promise<void> {
+  const key = `${locale}:${text}`;
+  let url = spoken.get(key);
+  if (!url) {
+    const blob = await api.tts(text);
+    url = URL.createObjectURL(blob);
+    spoken.set(key, url);
+    if (spoken.size > SPOKEN_MAX) {
+      const oldest = spoken.keys().next().value;
+      if (oldest) {
+        URL.revokeObjectURL(spoken.get(oldest) || "");
+        spoken.delete(oldest);
+      }
+    }
+  }
+  await playUrl(url);
+}
+
+function playUrl(url: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const audio = new Audio(url);
+    const done = () => resolve();
+    audio.onended = done;
+    audio.onerror = () => reject(new Error("playback"));
+    window.setTimeout(done, 12000);
+    void audio.play().catch(reject);
+  });
+}
+
+function speakBrowser(text: string, locale: string): Promise<void> {
+  if (!("speechSynthesis" in window)) return Promise.resolve();
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = locale;
   utterance.rate = 1;
-  const voices = window.speechSynthesis.getVoices();
-  const wanted = locale.toLowerCase();
-  const base = wanted.split("-")[0];
-  const voice =
-    voices.find((item) => item.lang.toLowerCase().replace("_", "-") === wanted) ||
-    voices.find((item) => item.lang.toLowerCase().startsWith(base));
+  utterance.pitch = 1;
+  const voice = rankVoices(window.speechSynthesis.getVoices(), locale);
   if (voice) utterance.voice = voice;
   return new Promise((resolve) => {
     const done = () => resolve();
     utterance.onend = done;
     utterance.onerror = done;
-    // Some browsers never fire onend; do not keep the mic muted forever.
     window.setTimeout(done, Math.min(12000, 1500 + text.length * 90));
     window.speechSynthesis.speak(utterance);
   });

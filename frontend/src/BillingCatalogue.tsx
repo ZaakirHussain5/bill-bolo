@@ -49,6 +49,13 @@ export function BillingCatalogue({
     const startY = event.clientY;
     let dragging = false;
     let decided = false;
+    const end = () => {
+      dragging = false;
+      dragRef.current = false;
+      document.body.classList.remove("bb-dragging");
+      onDragChange(false);
+      setGhost(null);
+    };
     const move = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
@@ -56,11 +63,19 @@ export function BillingCatalogue({
         if (Math.hypot(dx, dy) < 8) return;
         decided = true;
         const scroller = target.closest("[data-hscroll]");
-        if (scroller && Math.abs(dx) > Math.abs(dy)) return;
+        if (scroller && Math.abs(dx) > Math.abs(dy)) {
+          end();
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+          return;
+        }
         dragging = true;
         dragRef.current = true;
+        window.getSelection()?.removeAllRanges();
+        document.body.classList.add("bb-dragging");
       }
       if (!dragging) return;
+      ev.preventDefault();
       const over = Boolean(document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-drop]"));
       onDragChange(over);
       setGhost({ name: item.name, x: ev.clientX, y: ev.clientY });
@@ -72,11 +87,9 @@ export function BillingCatalogue({
         const over = Boolean(document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-drop]"));
         if (over) onAdd(item, count(item.id));
       }
-      dragging = false;
-      dragRef.current = false;
-      onDragChange(false);
-      setGhost(null);
+      end();
     };
+    if (!target.closest("[data-hscroll]")) event.preventDefault();
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   }
