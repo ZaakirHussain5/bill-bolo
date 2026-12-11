@@ -7,7 +7,7 @@ import { FallbackPanel, type VoiceFailure } from "./Fallback";
 import { TrashIcon, SendIcon } from "./icons";
 import { takeClauses } from "./clauses";
 import { interpretUtterance, reconcileSpots, type Spot } from "./provisional";
-import { speechLocale, useLang } from "./i18n";
+import { isLang, speechLocale, useLang, type Lang } from "./i18n";
 import { isNetworkError, readCatalogue, withAdjust, withCustomer, withItem, withLineDiscount, withPrice, withQty, withoutLine, writeCatalogue } from "./offline";
 import { rupee, speak, unitLabel } from "./speech";
 import type { AppConfig, Bill, CatalogueItem, Effect, Line } from "./types";
@@ -37,7 +37,6 @@ type Toast = { id: number; text: string; undo?: () => Promise<void> };
 
 export function Billing({ bill, config, pending, onBill, onPending, onShare, onError, onNewBill, onListen, bindMic }: Props) {
   const { lang, t } = useLang();
-  const locale = speechLocale(lang);
   const draft = useOfflineBill(bill, onBill);
   const shown = draft.bill;
   const [text, setText] = useState("");
@@ -59,7 +58,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
   const qtyTimer = useRef<number | null>(null);
   const applied = useRef("");
   const committed = useRef(false);
-  const pendingSpeech = useRef("");
+  const pendingSpeech = useRef<{ text: string; lang: Lang } | null>(null);
   const spoken = useRef(false);
   const voiceActive = useRef(false);
   const flashToken = useRef(0);
@@ -92,7 +91,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     applied.current = "";
     committed.current = false;
     spoken.current = false;
-    pendingSpeech.current = "";
+    pendingSpeech.current = null;
     setLiveSpots([]);
     if (qtyTimer.current) window.clearTimeout(qtyTimer.current);
   }
@@ -119,7 +118,6 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
 
   const voice = useVoice({
     mode: config.stt_provider === "browser" ? "browser" : "server",
-    locale,
     onPartial: (heard, meta) => acceptRef.current(heard, meta),
     onAudioChunk: (blob, meta) => {
       pipe.current.next = { blob, ...meta };
@@ -131,17 +129,18 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
 
   voiceActive.current = voice.active;
 
-  function say(line: string) {
-    void voice.mute(speak(line, locale));
+  function say(line: string, speechLang?: Lang) {
+    const chosen = speechLang ?? lang;
+    void voice.mute(speak(line, speechLocale(chosen), chosen));
   }
 
   function flushSpeech() {
     if (voiceActive.current || spoken.current) return;
-    const line = pendingSpeech.current;
-    if (!line) return;
+    const pending = pendingSpeech.current;
+    if (!pending?.text) return;
     spoken.current = true;
-    pendingSpeech.current = "";
-    say(line);
+    pendingSpeech.current = null;
+    say(pending.text, pending.lang);
   }
 
   useEffect(() => {
@@ -288,12 +287,14 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           },
         });
       }
+      const spokenLine = (result.spoken || result.speech || "").trim();
+      const spokenLang = isLang(result.speech_lang) ? result.speech_lang : lang;
       if (fromVoice) {
-        if (result.speech) {
-          pendingSpeech.current = result.speech;
+        if (spokenLine) {
+          pendingSpeech.current = { text: spokenLine, lang: spokenLang };
           flushSpeech();
         }
-      } else if (result.speech) say(result.speech);
+      } else if (spokenLine) say(spokenLine, spokenLang);
     } catch (error) {
       if (isNetworkError(error)) failVoice("network", utterance);
       else onError(error instanceof Error ? error.message : t.didntGet);

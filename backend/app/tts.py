@@ -1,4 +1,8 @@
-"""Spoken replies. The OpenAI key stays on the server and is never logged."""
+"""Spoken replies. The OpenAI key stays on the server and is never logged.
+
+The voice follows the language of the phrase (or an explicit ``lang``), not the
+on-screen language. Ambiguous phrases fall back to ``X-Bill-Lang``.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,8 @@ from collections import OrderedDict
 import httpx
 
 from app.config import env
-from app.i18n import current_lang
+from app.i18n import current_lang, normalize_lang
+from app.langdetect import detect_lang
 
 log = logging.getLogger("billbolo.tts")
 
@@ -30,12 +35,12 @@ def _remember(key: tuple[str, str], audio: bytes) -> bytes:
     return audio
 
 
-def synthesize(text: str) -> bytes:
+def synthesize(text: str, lang: str | None = None) -> bytes:
     phrase = " ".join(text.split())
     if not phrase:
         raise RuntimeError("Nothing to say")
     phrase = phrase[:600]
-    lang = current_lang()
+    lang = normalize_lang(lang) or detect_lang(phrase, fallback=current_lang())
     key = (lang, phrase)
     cached = _CACHE.get(key)
     if cached is not None:

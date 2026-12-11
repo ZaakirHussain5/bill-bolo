@@ -8,6 +8,7 @@ import uuid
 
 from app.db import SessionLocal
 from app.i18n import reset_lang, set_lang
+from app.langdetect import detect_lang
 from app.whatsapp import copy
 from app.whatsapp.audio import prepare_audio
 from app.whatsapp.config import orders_shop, shop_lang
@@ -25,6 +26,8 @@ def handle_message(message: dict, deps, lang: str) -> None:
     phone = canon_phone(str(message.get("from") or ""))
     kind = message.get("type") or "?"
     log.info("WhatsApp %s from …%s", kind, phone[-4:] if len(phone) >= 4 else "????")
+    # ``lang`` is only the fallback. The customer's words pick the reply.
+    reply_lang = lang
     try:
         if not phone:
             deps.store.finish(mid)
@@ -34,21 +37,25 @@ def handle_message(message: dict, deps, lang: str) -> None:
         except Exception:
             log.warning("WhatsApp mark-as-read skipped")
         text = _text_of(message, deps)
+        existing = deps.store.get_conv(phone)
+        prior = str((existing or {}).get("lang") or lang)
+        # A bare "90" or "skip" keeps the language of the previous message.
+        reply_lang = detect_lang(text, fallback=prior) if text else prior
         if text is None:
-            deps.graph.send_text(phone, copy.send_voice_or_text(lang))
+            deps.graph.send_text(phone, copy.send_voice_or_text(reply_lang))
             deps.store.finish(mid)
             return
         if text == "":
-            deps.graph.send_text(phone, copy.didnt_hear(lang))
+            deps.graph.send_text(phone, copy.didnt_hear(reply_lang))
             deps.store.finish(mid)
             return
-        conv = deps.store.get_conv(phone) or new_conversation(phone, lang)
-        outcome = step(conv, text, lang, deps.store.next_bill_number)
+        conv = existing or new_conversation(phone, reply_lang)
+        outcome = step(conv, text, reply_lang, deps.store.next_bill_number)
         deps.store.save_conv(phone, conv)
         if outcome.order:
-            _deliver_order(deps, phone, mid, outcome, lang, "voice" if kind == "audio" else "text")
+            _deliver_order(deps, phone, mid, outcome, reply_lang, "voice" if kind == "audio" else "text")
         else:
-            _send(deps, phone, outcome, lang)
+            _send(deps, phone, outcome, reply_lang)
         deps.store.finish(mid)
     except Exception:
         log.exception("WhatsApp message failed")
@@ -56,7 +63,7 @@ def handle_message(message: dict, deps, lang: str) -> None:
             deps.store.fail(mid)
         if phone:
             try:
-                deps.graph.send_text(phone, copy.went_wrong(lang))
+                deps.graph.send_text(phone, copy.went_wrong(reply_lang))
             except Exception:
                 log.warning("WhatsApp error reply failed")
 

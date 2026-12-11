@@ -1,7 +1,8 @@
-"""Reply language: English (default), Hinglish, or Hindi (Devanagari).
+"""On-screen reply language: English (default), Hinglish, or Hindi (Devanagari).
 
-The parser accepts all three; this only changes what the app says back.
-The client sends ``X-Bill-Lang`` (or ``?lang=``); otherwise ``APP_LANGUAGE`` wins.
+The parser accepts all three. ``X-Bill-Lang`` (or ``?lang=``) chooses the words
+on screen. Spoken replies use the language detected for that utterance.
+``APP_LANGUAGE`` is the default when the client sends nothing.
 """
 
 from __future__ import annotations

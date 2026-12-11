@@ -27,7 +27,12 @@ def graph_version() -> str:
 
 
 def shop_lang() -> str:
-    """Reply language for the bot. WHATSAPP_LANGUAGE overrides APP_LANGUAGE."""
+    """Fallback when a customer's message has no clear language.
+
+    A voice note or text message is answered in the language it was written in.
+    ``WHATSAPP_LANGUAGE`` overrides ``APP_LANGUAGE`` only for that fallback,
+    and for a short follow-up before any language has been detected.
+    """
     return normalize_lang(env("WHATSAPP_LANGUAGE")) or app_language()
 
 

@@ -5,17 +5,17 @@ const spoken = new Map<string, string>();
 const SPOKEN_MAX = 40;
 
 /** Speak a reply. A server voice is used when it is configured; otherwise the best browser voice. */
-export function speak(text: string, locale = "en-IN"): Promise<void> {
+export function speak(text: string, locale = "en-IN", lang?: string): Promise<void> {
   const phrase = text.trim();
   if (!phrase || typeof window === "undefined") return Promise.resolve();
-  return speakServer(phrase, locale).catch(() => speakBrowser(phrase, locale));
+  return speakServer(phrase, locale, lang).catch(() => speakBrowser(phrase, locale));
 }
 
-async function speakServer(text: string, locale: string): Promise<void> {
-  const key = `${locale}:${text}`;
+async function speakServer(text: string, locale: string, lang?: string): Promise<void> {
+  const key = `${lang || locale}:${text}`;
   let url = spoken.get(key);
   if (!url) {
-    const blob = await api.tts(text);
+    const blob = await api.tts(text, lang);
     url = URL.createObjectURL(blob);
     spoken.set(key, url);
     if (spoken.size > SPOKEN_MAX) {
