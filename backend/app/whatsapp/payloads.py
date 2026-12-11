@@ -15,6 +15,31 @@ def iter_messages(payload: dict) -> list[dict]:
     return found
 
 
+def iter_statuses(payload: dict) -> list[dict]:
+    """Delivery reports for messages we sent: sent, delivered, read, failed."""
+    found: list[dict] = []
+    for entry in payload.get("entry") or []:
+        for change in entry.get("changes") or []:
+            value = change.get("value") or {}
+            for status in value.get("statuses") or []:
+                if isinstance(status, dict) and status.get("id"):
+                    found.append(status)
+    return found
+
+
+def status_payload(wamid: str, status: str, errors: list[dict] | None = None) -> dict:
+    """A status callback in Meta's shape, for tests."""
+    item: dict = {"id": wamid, "status": status, "timestamp": "1765370000", "recipient_id": "919800011122"}
+    if errors:
+        item["errors"] = errors
+    payload = _envelope("919800011122", {})
+    value = payload["entry"][0]["changes"][0]["value"]
+    value.pop("messages", None)
+    value.pop("contacts", None)
+    value["statuses"] = [item]
+    return payload
+
+
 def _envelope(phone: str, message: dict) -> dict:
     return {
         "object": "whatsapp_business_account",

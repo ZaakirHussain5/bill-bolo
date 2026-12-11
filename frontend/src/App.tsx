@@ -7,7 +7,8 @@ import { History } from "./History";
 import { LayoutEditor } from "./LayoutEditor";
 import { Receipt } from "./Receipt";
 import { Reports } from "./Reports";
-import { BillIcon, ChartIcon, ClockIcon, LayoutIcon, MicIcon, MoreIcon, PersonIcon, ShelfIcon, Waveform } from "./icons";
+import { WhatsAppOrders } from "./WhatsAppOrders";
+import { BillIcon, ChartIcon, ChatIcon, ClockIcon, LayoutIcon, MicIcon, MoreIcon, PersonIcon, ShelfIcon, Waveform } from "./icons";
 import { LAYOUT_KEY, layoutFrom, paperClass, readLayout, writeLayout, type LayoutSettings } from "./layout";
 import { LANGS, LangContext, STRINGS, isLang, storeLang, storedLang, useLang, type Lang } from "./i18n";
 import { BOOT_OFFLINE_KEY, readDraft } from "./offline";
@@ -26,7 +27,7 @@ const offlineConfig: AppConfig = {
 const initialLang = storedLang();
 setApiLang(initialLang ?? "");
 
-const MORE: Screen[] = ["customers", "reports", "layout"];
+const MORE: Screen[] = ["customers", "whatsapp", "reports", "layout"];
 
 export function App() {
   const [lang, setLang] = useState<Lang>(initialLang ?? "en");
@@ -233,6 +234,7 @@ export function App() {
                     onError={onError}
                   />
                 ) : null}
+                {screen === "whatsapp" ? <WhatsAppOrders /> : null}
                 {screen === "reports" ? <Reports /> : null}
                 {screen === "layout" ? <LayoutEditor layout={layout} bill={bill} onChange={setLayout} /> : null}
               </>
@@ -388,6 +390,7 @@ function BottomNav({
           <button type="button" className="absolute inset-0 bg-ink/25" aria-label={t.close} onClick={onMore} />
           <div className="absolute inset-x-3 bottom-[calc(84px+env(safe-area-inset-bottom))] rounded-[24px] bg-white p-2 shadow-paper">
             <MoreRow icon={<PersonIcon />} label={t.tabCustomers} active={screen === "customers"} onClick={() => onNavigate("customers")} testId="more-customers" />
+            <MoreRow icon={<ChatIcon />} label={t.tabWhatsApp} active={screen === "whatsapp"} onClick={() => onNavigate("whatsapp")} testId="more-whatsapp" />
             <MoreRow icon={<ChartIcon />} label={t.tabReports} active={screen === "reports"} onClick={() => onNavigate("reports")} testId="more-reports" />
             <MoreRow icon={<LayoutIcon />} label={t.tabLayout} active={screen === "layout"} onClick={() => onNavigate("layout")} testId="more-layout" />
             <MoreRow icon={<span className="text-[16px]">↪</span>} label={t.signOut} active={false} onClick={onSignOut} testId="sign-out" />
@@ -448,6 +451,7 @@ function BottomNav({
             </button>
           </div>
           <NavButton id="history" label={t.tabHistory} icon={<ClockIcon />} active={screen === "history"} onClick={() => onNavigate("history")} />
+          <NavButton id="whatsapp" label={t.tabWhatsApp} icon={<ChatIcon />} active={screen === "whatsapp"} onClick={() => onNavigate("whatsapp")} className="hidden md:flex" />
           <NavButton id="reports" label={t.tabReports} icon={<ChartIcon />} active={screen === "reports"} onClick={() => onNavigate("reports")} className="hidden md:flex" />
           <NavButton id="layout" label={t.tabLayout} icon={<LayoutIcon />} active={screen === "layout"} onClick={() => onNavigate("layout")} className="hidden md:flex" />
           <button

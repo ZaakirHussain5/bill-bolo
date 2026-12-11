@@ -1,5 +1,14 @@
 import type { LayoutSettings } from "./layout";
-import type { AppConfig, Bill, BillSummary, CatalogueItem, Customer, CustomerRecord, UtteranceResult } from "./types";
+import type {
+  AppConfig,
+  Bill,
+  BillSummary,
+  CatalogueItem,
+  Customer,
+  CustomerRecord,
+  UtteranceResult,
+  WhatsAppOrdersResponse,
+} from "./types";
 
 let currentLang = "";
 
@@ -97,6 +106,7 @@ export const api = {
     send<CatalogueItem>(id ? `/api/catalogue/${id}` : "/api/catalogue", json(id ? "PUT" : "POST", body)),
   archiveItem: (id: number) => send<{ ok: boolean }>(`/api/catalogue/${id}`, { method: "DELETE" }),
   customers: (q = "") => send<CustomerRecord[]>(`/api/customers${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`),
+  whatsappOrders: () => send<WhatsAppOrdersResponse>("/api/whatsapp/orders?limit=30", { cache: "no-store" }),
   history: () => send<BillSummary[]>("/api/bills"),
   billById: (id: number) => send<Bill>(`/api/bills/${id}`),
   reopen: (id: number) => send<Bill>(`/api/bills/${id}/reopen`, { method: "POST" }),

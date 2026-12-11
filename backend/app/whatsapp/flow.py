@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import base64
 import logging
+import uuid
 
 from app.db import SessionLocal
 from app.i18n import reset_lang, set_lang
 from app.whatsapp import copy
 from app.whatsapp.audio import prepare_audio
-from app.whatsapp.config import shop_lang
+from app.whatsapp.config import orders_shop, shop_lang
+from app.whatsapp.graph import GraphError
 from app.whatsapp.machine import new_conversation, step
+from app.whatsapp.orders import mask_phone
 from app.whatsapp.payloads import text_message, voice_message
 from app.whatsapp.store import canon_phone
 
@@ -42,7 +45,10 @@ def handle_message(message: dict, deps, lang: str) -> None:
         conv = deps.store.get_conv(phone) or new_conversation(phone, lang)
         outcome = step(conv, text, lang, deps.store.next_bill_number)
         deps.store.save_conv(phone, conv)
-        _send(deps, phone, outcome, lang)
+        if outcome.order:
+            _deliver_order(deps, phone, mid, outcome, lang, "voice" if kind == "audio" else "text")
+        else:
+            _send(deps, phone, outcome, lang)
         deps.store.finish(mid)
     except Exception:
         log.exception("WhatsApp message failed")
@@ -120,6 +126,81 @@ def public_messages(sent: list[dict]) -> list[dict]:
                 }
             )
     return out
+
+
+def _deliver_order(deps, phone: str, mid: str, outcome, lang: str, kind: str = "voice") -> None:
+    """Save the bill for the orders view, then send it and record what Meta said.
+
+    The order is saved first so the web view shows it even if the reply fails.
+    A failed send is recorded on the order and not retried: a retry would bill twice.
+    """
+    order_id = mid or f"wa-{uuid.uuid4().hex}"
+    order = {
+        **(outcome.order or {}),
+        "id": order_id,
+        "shop": orders_shop(),
+        "sender_masked": mask_phone(phone),
+        "kind": kind,
+        "delivery": "sending",
+    }
+    try:
+        deps.store.record_order(order)
+    except Exception:
+        log.exception("WhatsApp order could not be saved")
+    wamids: list[str] = []
+    error = ""
+    for message in outcome.messages:
+        try:
+            if message.kind == "text":
+                wamids.append(deps.graph.send_text(phone, message.body) or "")
+            elif message.kind == "document":
+                try:
+                    wamids.append(deps.graph.send_document(phone, message.pdf, message.filename, message.caption) or "")
+                except Exception as exc:
+                    log.warning("WhatsApp PDF send failed: %s", _short(exc))
+                    wamids.append(deps.graph.send_text(phone, copy.pdf_failed(lang)) or "")
+        except Exception as exc:
+            error = _short(exc)
+            break
+    status = "failed" if error else "accepted"
+    if error:
+        log.warning("WhatsApp bill #%s reply failed: %s", outcome.bill_number, error)
+    else:
+        log.info("WhatsApp bill #%s reply accepted by Meta ids=%s", outcome.bill_number, ",".join(w for w in wamids if w) or "?")
+    try:
+        deps.store.set_delivery(order_id, status, error, tuple(w for w in wamids if w))
+    except Exception:
+        log.exception("WhatsApp order delivery state could not be saved")
+
+
+def _short(exc: Exception) -> str:
+    if isinstance(exc, GraphError):
+        return exc.short()
+    return f"{type(exc).__name__}"[:300]
+
+
+def apply_statuses(statuses: list[dict], deps) -> None:
+    """Meta's delivery reports (sent / delivered / read / failed) for our replies."""
+    for status in statuses:
+        wamid = str(status.get("id") or "")
+        state = str(status.get("status") or "")
+        errors = status.get("errors") or []
+        detail = ""
+        if errors and isinstance(errors[0], dict):
+            first = errors[0]
+            data = first.get("error_data") if isinstance(first.get("error_data"), dict) else {}
+            text = first.get("title") or first.get("message") or (data or {}).get("details") or ""
+            detail = f"Meta error {first.get('code') or '?'}: {text}".strip()[:300]
+        if detail:
+            log.warning("WhatsApp status %s id=%s %s", state, wamid or "?", detail)
+        else:
+            log.info("WhatsApp status %s id=%s", state, wamid or "?")
+        if not wamid or not state:
+            continue
+        try:
+            deps.store.apply_status(wamid, state, detail)
+        except Exception:
+            log.exception("WhatsApp status could not be saved")
 
 
 def _send(deps, phone: str, outcome, lang: str) -> None:

@@ -3,14 +3,69 @@
 from __future__ import annotations
 
 import logging
+import re
 
 import httpx
 
 log = logging.getLogger("billbolo.whatsapp")
 
+_SECRETISH = (
+    re.compile(r"(access_token=)[^&\s\"']+", re.I),
+    re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.I),
+    re.compile(r"()EAA[A-Za-z0-9]{20,}"),
+)
+
 
 class GraphError(RuntimeError):
-    pass
+    """A Graph call that failed. code and detail come from Meta's error body, redacted."""
+
+    def __init__(self, message: str, *, status: int = 0, code: str = "", detail: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.detail = detail
+
+    def short(self) -> str:
+        """One line for the orders view. Never contains the token."""
+        if self.code and self.detail:
+            return f"Meta error {self.code}: {self.detail}"[:300]
+        if self.code:
+            return f"Meta error {self.code}"
+        return str(self)[:300]
+
+
+def redact(text: str, token: str = "") -> str:
+    out = str(text or "")
+    if token:
+        out = out.replace(token, "[redacted]")
+    for pattern in _SECRETISH:
+        out = pattern.sub(lambda m: m.group(1) + "[redacted]", out)
+    return out
+
+
+def meta_error(response: httpx.Response, token: str = "") -> tuple[str, str, str]:
+    """(code, detail, redacted body) from a Graph error response."""
+    try:
+        body = response.json()
+    except ValueError:
+        return "", "", redact(response.text[:600], token)
+    error = (body or {}).get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return "", "", redact(str(body)[:600], token)
+    code = str(error.get("code") or "")
+    sub = error.get("error_subcode")
+    if sub:
+        code = f"{code}/{sub}" if code else str(sub)
+    data = error.get("error_data") if isinstance(error.get("error_data"), dict) else {}
+    detail = str(error.get("error_user_msg") or (data or {}).get("details") or error.get("message") or "")
+    trimmed = {
+        key: error.get(key)
+        for key in ("message", "type", "code", "error_subcode", "error_user_title", "error_user_msg", "fbtrace_id")
+        if error.get(key) not in (None, "")
+    }
+    if data:
+        trimmed["error_data"] = data
+    return code, redact(detail, token)[:240], redact(str(trimmed), token)[:800]
 
 
 class WhatsAppGraph:
@@ -29,12 +84,18 @@ class WhatsAppGraph:
     def _raise(self, response: httpx.Response, what: str) -> None:
         if response.status_code < 400:
             return
-        # Status only. The body can echo request details; the token must not be logged.
-        log.warning("WhatsApp %s HTTP %s", what, response.status_code)
-        raise GraphError(f"WhatsApp {what} failed ({response.status_code})")
+        # Meta's error body helps debugging. Anything token-shaped is redacted first.
+        code, detail, body = meta_error(response, self._token)
+        log.warning("WhatsApp %s HTTP %s error=%s", what, response.status_code, body)
+        raise GraphError(
+            f"WhatsApp {what} failed ({response.status_code})",
+            status=response.status_code,
+            code=code,
+            detail=detail,
+        )
 
-    def send_text(self, to: str, body: str) -> None:
-        self._messages(
+    def send_text(self, to: str, body: str) -> str:
+        return self._messages(
             {
                 "messaging_product": "whatsapp",
                 "recipient_type": "individual",
@@ -44,9 +105,9 @@ class WhatsAppGraph:
             }
         )
 
-    def send_document(self, to: str, data: bytes, filename: str, caption: str) -> None:
+    def send_document(self, to: str, data: bytes, filename: str, caption: str) -> str:
         media_id = self._upload(data, filename)
-        self._messages(
+        return self._messages(
             {
                 "messaging_product": "whatsapp",
                 "recipient_type": "individual",
@@ -78,14 +139,25 @@ class WhatsAppGraph:
         except GraphError:
             log.warning("WhatsApp mark-as-read failed")
 
-    def _messages(self, payload: dict) -> None:
+    def _messages(self, payload: dict) -> str:
+        """POST /messages. Returns Meta's message id (wamid) when it accepts the message."""
         response = self._client.post(
             self._url(f"{self._phone_number_id}/messages"),
             headers={**self._auth(), "Content-Type": "application/json"},
             json=payload,
             timeout=30.0,
         )
-        self._raise(response, "send")
+        what = "mark-as-read" if payload.get("status") == "read" else "send"
+        self._raise(response, what)
+        if what != "send":
+            return ""
+        try:
+            messages = (response.json() or {}).get("messages") or []
+        except ValueError:
+            messages = []
+        wamid = str((messages[0] or {}).get("id") or "") if messages else ""
+        log.info("WhatsApp %s accepted by Meta id=%s", payload.get("type") or "message", wamid or "?")
+        return wamid
 
     def _upload(self, data: bytes, filename: str) -> str:
         response = self._client.post(
@@ -111,10 +183,10 @@ class UnconfiguredGraph:
     def download_media(self, media_id: str) -> tuple[bytes, str]:
         raise GraphError("WhatsApp is not configured")
 
-    def send_text(self, to: str, body: str) -> None:
+    def send_text(self, to: str, body: str) -> str:
         raise GraphError("WhatsApp is not configured")
 
-    def send_document(self, to: str, data: bytes, filename: str, caption: str) -> None:
+    def send_document(self, to: str, data: bytes, filename: str, caption: str) -> str:
         raise GraphError("WhatsApp is not configured")
 
 
@@ -133,10 +205,17 @@ class CaptureGraph:
             raise GraphError("unknown media id")
         return self.media[media_id]
 
-    def send_text(self, to: str, body: str) -> None:
-        self.sent.append({"type": "text", "to": to, "body": body})
+    def _wamid(self) -> str:
+        return f"wamid.capture.{len(self.sent)}"
 
-    def send_document(self, to: str, data: bytes, filename: str, caption: str) -> None:
+    def send_text(self, to: str, body: str) -> str:
+        wamid = self._wamid()
+        self.sent.append({"type": "text", "to": to, "body": body, "id": wamid})
+        return wamid
+
+    def send_document(self, to: str, data: bytes, filename: str, caption: str) -> str:
+        wamid = self._wamid()
         self.sent.append(
-            {"type": "document", "to": to, "filename": filename, "caption": caption, "pdf": data}
+            {"type": "document", "to": to, "filename": filename, "caption": caption, "pdf": data, "id": wamid}
         )
+        return wamid

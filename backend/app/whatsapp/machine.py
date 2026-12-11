@@ -21,6 +21,7 @@ from app.models import Bill, BillLine
 from app.parser import parse as rule_parse
 from app.textnorm import for_parse
 from app.whatsapp import copy
+from app.whatsapp.orders import order_items
 from app.whatsapp.pdf import build_pdf, format_when
 from app.whatsapp.pricing import price_lines, shop_layout
 
@@ -51,6 +52,8 @@ class Outgoing:
 class Outcome:
     messages: list[Outgoing] = field(default_factory=list)
     bill_number: int | None = None
+    # Set when a bill was priced: what the orders view shows. No transcript in here.
+    order: dict | None = None
 
 
 def new_conversation(phone: str, lang: str) -> dict:
@@ -446,6 +449,14 @@ def _finish(conv: dict, lang: str, next_number) -> Outcome:
         layout=layout,
     )
     payable = view["totals"]["payable"]
+    order = {
+        "bill_number": number,
+        "created_at": now_iso(),
+        "items": order_items(view["lines"]),
+        "unpriced": list(unpriced),
+        "total": money_str(payable),
+        "customer_name": (customer.get("name") or "").strip(),
+    }
     return Outcome(
         [
             Outgoing("text", text),
@@ -457,6 +468,7 @@ def _finish(conv: dict, lang: str, next_number) -> Outcome:
             ),
         ],
         bill_number=number,
+        order=order,
     )
 
 

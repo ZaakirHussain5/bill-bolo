@@ -22,10 +22,15 @@ def normalize_database_url(url: str) -> str:
 
 
 def database_url() -> str:
-    """Postgres when DATABASE_URL is set, otherwise the SQLite file."""
+    """Postgres when DATABASE_URL (or POSTGRES_URL) is set, otherwise the SQLite file.
+
+    Vercel's Marketplace Postgres (Neon) adds DATABASE_URL to the project when
+    connected; some setups name it POSTGRES_URL. Without either, on Vercel the
+    SQLite file lives in each instance's /tmp and is not shared between instances.
+    """
     from app.config import env
 
-    configured = normalize_database_url(env("DATABASE_URL"))
+    configured = normalize_database_url(env("DATABASE_URL") or env("POSTGRES_URL"))
     if configured:
         return configured
     return f"sqlite:///{database_path()}"
@@ -45,6 +50,10 @@ def init_db() -> None:
 
             os.makedirs(parent, exist_ok=True)
         kwargs["connect_args"] = {"check_same_thread": False}
+    else:
+        # Serverless Postgres closes idle connections; check before reuse.
+        kwargs["pool_pre_ping"] = True
+        kwargs["pool_recycle"] = 300
     engine = create_engine(url, **kwargs)
 
     if url.startswith("sqlite"):

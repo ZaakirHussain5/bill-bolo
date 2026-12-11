@@ -144,4 +144,38 @@ export type AppConfig = {
   languages?: string[];
 };
 
-export type Screen = "billing" | "catalogue" | "customers" | "history" | "reports" | "layout";
+export type Screen = "billing" | "catalogue" | "customers" | "history" | "whatsapp" | "reports" | "layout";
+
+export type WhatsAppDelivery = "sending" | "accepted" | "sent" | "delivered" | "read" | "failed";
+
+export type WhatsAppOrderItem = {
+  name: string;
+  name_hi: string;
+  qty: string;
+  unit: string;
+  unit_price: string;
+  amount: string;
+};
+
+/** A bill that came in on WhatsApp. The sender is masked; no transcript is sent. */
+export type WhatsAppOrder = {
+  id: string;
+  source: "whatsapp";
+  sender: string;
+  kind: "voice" | "text";
+  created_at: string;
+  bill_number: number | null;
+  items: WhatsAppOrderItem[];
+  unpriced: string[];
+  total: string;
+  customer_name: string;
+  delivery: { status: WhatsAppDelivery; error: string; updated_at: string };
+};
+
+export type WhatsAppOrdersResponse = {
+  orders: WhatsAppOrder[];
+  storage: string;
+  durable: boolean;
+  replies_live: boolean;
+  number: string;
+};
