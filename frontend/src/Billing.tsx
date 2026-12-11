@@ -6,6 +6,7 @@ import { CustomerBar, type CustomerControl } from "./Customer";
 import { FallbackPanel, type VoiceFailure } from "./Fallback";
 import { TrashIcon, SendIcon } from "./icons";
 import { takeClauses } from "./clauses";
+import { interpretUtterance, reconcileSpots, type Spot } from "./provisional";
 import { speechLocale, useLang } from "./i18n";
 import { isNetworkError, readCatalogue, withAdjust, withCustomer, withItem, withLineDiscount, withPrice, withQty, withoutLine, writeCatalogue } from "./offline";
 import { rupee, speak, unitLabel } from "./speech";
@@ -54,6 +55,8 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
   const [flashLines, setFlashLines] = useState<number[]>([]);
   const [flashItem, setFlashItem] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [liveSpots, setLiveSpots] = useState<Spot[]>([]);
+  const qtyTimer = useRef<number | null>(null);
   const applied = useRef("");
   const committed = useRef(false);
   const pendingSpeech = useRef("");
@@ -90,6 +93,8 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     committed.current = false;
     spoken.current = false;
     pendingSpeech.current = "";
+    setLiveSpots([]);
+    if (qtyTimer.current) window.clearTimeout(qtyTimer.current);
   }
 
   function markFresh(ids: number[], itemId: number | null) {
@@ -162,10 +167,33 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
     window.speechSynthesis?.getVoices();
   }, []);
 
+  useEffect(() => {
+    if (voice.active) return;
+    const timer = window.setTimeout(() => setLiveSpots([]), 1600);
+    return () => window.clearTimeout(timer);
+  }, [voice.active]);
+
   useEffect(() => setQuestion(null), [lang]);
 
+  function noteSpeech(transcript: string, stable: boolean) {
+    const spots = interpretUtterance(transcript, catalogueRef.current);
+    setLiveSpots(spots);
+    if (qtyTimer.current) window.clearTimeout(qtyTimer.current);
+    const apply = () => {
+      const { edits } = reconcileSpots(spots, shownRef.current.lines);
+      for (const edit of edits) {
+        const line = shownRef.current.lines.find((row) => row.item_id === edit.itemId);
+        if (line) void changeQty(line.id, String(edit.qty));
+      }
+    };
+    if (stable) apply();
+    else qtyTimer.current = window.setTimeout(apply, 350);
+  }
+
   function acceptTranscript(transcript: string, meta: PartialMeta) {
+    if (!questionRef.current) noteSpeech(transcript, meta.final || meta.settled);
     if (meta.final && meta.weak && !committed.current) {
+      setLiveSpots([]);
       failVoice("low", transcript);
       return;
     }
@@ -478,6 +506,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           offline={!draft.online}
           dragOver={dragOver}
           flashLines={flashLines}
+          spots={liveSpots}
           onRemove={remove}
           onQty={changeQty}
           onPrice={changePrice}
@@ -521,6 +550,7 @@ function BillCard({
   offline,
   dragOver,
   flashLines,
+  spots,
   onRemove,
   onQty,
   onPrice,
@@ -543,6 +573,7 @@ function BillCard({
   offline: boolean;
   dragOver: boolean;
   flashLines: number[];
+  spots: Spot[];
   onRemove: (id: number) => void;
   onQty: (id: number, qty: string) => void;
   onPrice: (id: number, price: string) => void;
@@ -564,18 +595,21 @@ function BillCard({
   const { t } = useLang();
   const count = bill.lines.length;
   const blocked = bill.missing_rates > 0;
+  const preview = reconcileSpots(spots, bill.lines);
+  const extra = Math.round(preview.extras.reduce((sum, spot) => sum + spot.qty * Number(spot.price), 0));
+  const payable = bill.payable_rupees + extra;
   return (
     <section className={`min-w-0 max-w-full rounded-[28px] bg-white p-4 shadow-paper md:min-h-0 md:overflow-y-auto md:p-5 ${dragOver ? "ring-2 ring-marigold" : ""}`} data-drop="bill">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-[11px] font-semibold tracking-[0.16em] text-ink-soft">{t.total}</p>
           <p
-            key={`${bill.id}-${bill.payable_rupees}`}
-            className={`tabular text-[48px] font-medium leading-none tracking-tight md:text-[56px] ${bill.payable_rupees > 0 ? "bb-pop" : ""}`}
+            key={`${bill.id}-${payable}`}
+            className={`tabular text-[48px] font-medium leading-none tracking-tight md:text-[56px] ${payable > 0 ? "bb-pop" : ""}`}
             data-testid="payable"
           >
             <span className="mr-0.5 text-[26px] text-marigold md:text-[30px]">₹</span>
-            {bill.payable_rupees.toLocaleString("en-IN")}
+            {payable.toLocaleString("en-IN")}
           </p>
         </div>
         <div className="text-right">
@@ -598,25 +632,42 @@ function BillCard({
       {blocked ? <p className="mt-2 text-[12px] font-medium text-[#B3261E]">{t.unpricedNote(bill.missing_rates)}</p> : null}
 
       <div className="mt-3" data-testid="bill-lines">
-        {count === 0 ? (
+        {count === 0 && preview.extras.length === 0 ? (
           <div className={`rounded-2xl border border-dashed px-3 py-8 text-center ${dragOver ? "border-marigold bg-[#FFF8EC]" : "border-ink/15"}`}>
             <p className="text-[16px] font-semibold">{t.emptyBillTitle}</p>
             <p className="mt-1 text-[13px] text-ink-soft">{dragOver ? t.dropHere : t.emptyBillHint}</p>
           </div>
         ) : (
           <ul>
-            {bill.lines.map((line) => (
-              <BillLineRow
-                key={line.id}
-                line={line}
-                fresh={flashLines.includes(line.id)}
-                onRemove={onRemove}
-                onQty={onQty}
-                onPrice={onPrice}
-                onLineDiscount={onLineDiscount}
-                onBill={onBill}
-                onError={onError}
-              />
+            {bill.lines.map((line) => {
+              const edit = preview.edits.find((row) => row.itemId === line.item_id);
+              return (
+                <BillLineRow
+                  key={line.id}
+                  line={line}
+                  previewQty={edit?.qty}
+                  fresh={flashLines.includes(line.id)}
+                  onRemove={onRemove}
+                  onQty={onQty}
+                  onPrice={onPrice}
+                  onLineDiscount={onLineDiscount}
+                  onBill={onBill}
+                  onError={onError}
+                />
+              );
+            })}
+            {preview.extras.map((spot) => (
+              <li key={spot.clauseId} className="bb-provisional border-b border-dashed border-ink/10 py-3" data-testid="provisional-line">
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold leading-tight">{spot.name}</p>
+                    <p className="text-[13px] text-ink-soft">
+                      {spot.qty} {unitLabel(spot.unit)}
+                    </p>
+                  </div>
+                  <p className="tabular shrink-0 text-[15px] font-medium">{rupee(spot.qty * Number(spot.price))}</p>
+                </div>
+              </li>
             ))}
           </ul>
         )}
@@ -650,7 +701,7 @@ function BillCard({
             </div>
             <div className="text-right">
               <p className="text-[12px]">{t.grandTotal}</p>
-              <p className="text-[22px] font-semibold tabular text-ink">{rupee(bill.payable_rupees)}</p>
+              <p className="text-[22px] font-semibold tabular text-ink">{rupee(payable)}</p>
             </div>
           </div>
         </div>
@@ -723,6 +774,7 @@ function BillCard({
 
 function BillLineRow({
   line,
+  previewQty,
   fresh,
   onRemove,
   onQty,
@@ -732,6 +784,7 @@ function BillLineRow({
   onError,
 }: {
   line: Line;
+  previewQty?: number;
   fresh: boolean;
   onRemove: (id: number) => void;
   onQty: (id: number, qty: string) => void;
@@ -782,14 +835,14 @@ function BillLineRow({
 
   return (
     <li
-      className={`border-b border-dashed border-ink/10 py-3 last:border-0 ${line.needs_rate ? "rounded-2xl border-l-4 border-l-[#D93025] bg-[#FEF4F3] px-2" : ""} ${fresh ? "bb-row-in bb-line-flash" : ""}`}
+      className={`border-b border-dashed border-ink/10 py-3 last:border-0 ${line.needs_rate ? "rounded-2xl border-l-4 border-l-[#D93025] bg-[#FEF4F3] px-2" : ""} ${fresh ? "bb-row-in bb-line-flash" : ""} ${previewQty != null ? "bb-provisional" : ""}`}
       data-testid={line.needs_rate ? "line-needs-rate" : "bill-line"}
     >
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <p className="truncate font-semibold leading-tight">{line.name}</p>
           <p className="text-[13px] text-ink-soft">
-            {qtyText(line.qty)} {unitLabel(line.unit)}
+            {previewQty ?? qtyText(line.qty)} {unitLabel(line.unit)}
           </p>
         </div>
         <p className={`tabular shrink-0 text-[15px] font-medium ${line.needs_rate ? "text-[#B3261E]" : ""}`}>
@@ -799,7 +852,7 @@ function BillLineRow({
           <button type="button" className="h-10 w-8 text-[16px]" aria-label={`${t.decrease} ${line.name}`} data-testid="qty-dec" onClick={() => nudge(-1)}>
             −
           </button>
-          <span className="min-w-4 text-center text-[14px] font-semibold tabular">{qtyText(line.qty)}</span>
+          <span className="min-w-4 text-center text-[14px] font-semibold tabular">{previewQty ?? qtyText(line.qty)}</span>
           <button type="button" className="h-10 w-8 text-[16px]" aria-label={`${t.increase} ${line.name}`} data-testid="qty-inc" onClick={() => nudge(1)}>
             +
           </button>

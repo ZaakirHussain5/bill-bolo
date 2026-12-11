@@ -100,6 +100,13 @@ export const api = {
   history: () => send<BillSummary[]>("/api/bills"),
   billById: (id: number) => send<Bill>(`/api/bills/${id}`),
   reopen: (id: number) => send<Bill>(`/api/bills/${id}/reopen`, { method: "POST" }),
+  tts: async (text: string) => {
+    const headers = new Headers({ "Content-Type": "application/json" });
+    if (currentLang) headers.set("X-Bill-Lang", currentLang);
+    const res = await fetch("/api/tts", { method: "POST", headers, body: JSON.stringify({ text }) });
+    if (!res.ok) throw new Error(await parseError(res));
+    return res.blob();
+  },
   transcribe: async (blob: Blob) => {
     const form = new FormData();
     const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";

@@ -113,6 +113,10 @@ class PlanIn(BaseModel):
     plan: str
 
 
+class SpeechIn(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+
+
 class CustomerIn(BaseModel):
     name: str | None = None
     phone: str | None = None
@@ -593,6 +597,16 @@ def create_app() -> FastAPI:
         except RuntimeError as exc:
             raise HTTPException(502, str(exc)) from exc
         return {"text": text, "provider": stt_provider()}
+
+    @app.post("/api/tts")
+    def tts(payload: SpeechIn):
+        from app.tts import synthesize
+
+        try:
+            audio = synthesize(payload.text)
+        except RuntimeError as exc:
+            raise HTTPException(503, "Spoken replies are not available") from exc
+        return Response(content=audio, media_type="audio/mpeg")
 
     from app.whatsapp.routes import router as whatsapp_router
 
