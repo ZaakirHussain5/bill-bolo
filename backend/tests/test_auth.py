@@ -1,4 +1,4 @@
-"""Demo sign-in, the display-only plan, and a locked Google button when no client exists."""
+"""The shared demo session, and the session cookie."""
 
 from app.auth import read_session, sign_session
 from app.db import normalize_database_url
@@ -11,47 +11,49 @@ def test_session_cookie_rejects_tampering():
     assert read_session(token, now=1_700_000_000 + 60 * 60 * 24 * 40) is None
 
 
-def test_demo_sign_in_scopes_bills_and_plan_is_stored(client):
-    anon = client.post("/api/bill/utterance", json={"text": "one parle g"})
-    assert anon.status_code == 200
-    assert client.get("/api/auth/me").status_code == 401
+def test_automatic_demo_session_is_one_shared_shop(client):
+    """A visit is the demo shop immediately. Another browser sees the same bills."""
+    from fastapi.testclient import TestClient
 
-    demo = client.post("/api/auth/demo")
-    assert demo.status_code == 200, demo.text
-    assert demo.json()["demo"] is True
-    assert demo.json()["plan"] == ""
-    assert demo.json()["email"].startswith("demo+")
-    assert demo.json()["email"].endswith("@billbolo.local")
+    from app.auth import COOKIE
+    from app.main import app
 
-    mine = client.get("/api/bill")
-    assert mine.json()["lines"] == []
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200, me.text
+    shop = me.json()
+    assert shop["demo"] is True
+    assert shop["email"] == "demo@billbolo.local"
+    assert shop["name"] == "Demo shop"
+    token = client.cookies.get("bb_session")
+    assert token
+    assert read_session(token) == shop["id"]
+
     added = client.post("/api/bill/utterance", json={"text": "two kilo atta"})
+    assert added.status_code == 200, added.text
     assert any(line["name"] == "Aashirvaad Atta" for line in added.json()["bill"]["lines"])
+    closed = client.post("/api/bill/new")
+    assert closed.status_code == 200, closed.text
 
-    plan = client.post("/api/auth/plan", json={"plan": "pro"})
-    assert plan.status_code == 200
-    assert plan.json()["plan"] == "pro"
-    assert client.post("/api/auth/plan", json={"plan": "enterprise"}).status_code == 400
+    # No cookie, and a cookie for an older per-visit shop, both land on this shop.
+    client.cookies.clear()
+    history = client.get("/api/bills")
+    assert history.status_code == 200, history.text
+    assert any("Aashirvaad Atta" in (row.get("names") or []) for row in history.json())
+    assert client.get("/api/auth/me").json()["id"] == shop["id"]
 
-    client.post("/api/auth/logout")
-    assert client.get("/api/auth/me").status_code == 401
-    restored = client.get("/api/bill")
-    assert any(line["name"] == "Parle-G" for line in restored.json()["lines"])
-    assert all(line["name"] != "Aashirvaad Atta" for line in restored.json()["lines"])
+    client.cookies.set(COOKIE, sign_session(999_999))
+    assert client.get("/api/auth/me").json()["id"] == shop["id"]
+    assert any("Aashirvaad Atta" in (row.get("names") or []) for row in client.get("/api/bills").json())
 
-    again = client.post("/api/auth/demo")
-    assert again.status_code == 200
-    assert again.json()["plan"] == ""
-    assert again.json()["id"] != demo.json()["id"]
-    assert again.json()["demo"] is True
+    with TestClient(app) as other:
+        other_me = other.get("/api/auth/me")
+        assert other_me.status_code == 200, other_me.text
+        assert other_me.json()["id"] == shop["id"]
+        assert any("Aashirvaad Atta" in (row.get("names") or []) for row in other.get("/api/bills").json())
 
-
-def test_google_button_stays_off_without_credentials(client):
-    config = client.get("/api/auth/config")
-    assert config.json() == {"google": False, "demo": True}
-    assert client.get("/api/config").json()["google_signin"] is False
-    missing = client.get("/api/auth/google", follow_redirects=False)
-    assert missing.status_code == 404
+    assert client.post("/api/auth/demo").status_code == 404
+    assert client.get("/api/auth/google", follow_redirects=False).status_code == 404
+    assert "google_signin" not in client.get("/api/config").json()
 
 
 def test_database_url_rewrites_postgres_and_keeps_sqlite(monkeypatch):

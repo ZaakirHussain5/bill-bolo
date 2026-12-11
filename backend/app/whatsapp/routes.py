@@ -128,9 +128,9 @@ def list_orders(
 ):
     """Bills that came in on this shop's WhatsApp number, newest first.
 
-    Any signed-in shop can read them (the demo sign-in makes a new user each
-    time, and one WhatsApp number serves the shop). WHATSAPP_ORDERS_VIEWERS
-    narrows that to a list of emails. Senders are masked; no transcript is kept.
+    The automatic demo session can read them. WHATSAPP_ORDERS_VIEWERS narrows
+    that to a list of emails. Senders are masked; no transcript is kept.
+    Orders are scoped by WHATSAPP_PHONE_NUMBER_ID.
     """
     from app.billing import acting_user_id
     from app.models import User

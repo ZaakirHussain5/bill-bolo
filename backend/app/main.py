@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import logging
-import secrets
 from decimal import Decimal
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -18,18 +17,14 @@ from sqlalchemy.orm import Session
 
 from app.auth import (
     COOKIE,
-    STATE_COOKIE,
-    exchange_google_code,
-    google_auth_url,
-    google_enabled,
+    cookie_from_scope as _cookie_from_scope,
+    ensure_demo_shop_id,
     read_session,
-    sign_session,
-    upsert_google_user,
+    reset_request_user,
+    session_cookie_header,
+    set_request_user,
     user_public,
 )
-from app.auth import cookie_from_scope as _cookie_from_scope
-from app.auth import create_demo_user
-from app.auth import reset_request_user, set_request_user
 from app.billing import (
     acting_user_id,
     add_known,
@@ -109,10 +104,6 @@ class NewItemOnBill(ItemIn):
     heard: str = ""
 
 
-class PlanIn(BaseModel):
-    plan: str
-
-
 class SpeechIn(BaseModel):
     text: str = Field(min_length=1, max_length=600)
 
@@ -161,8 +152,21 @@ def _item_dict(item: Item) -> dict:
     }
 
 
+def _request_is_secure(scope) -> bool:
+    if scope.get("scheme") == "https":
+        return True
+    for key, value in scope.get("headers") or []:
+        if key == b"x-forwarded-proto":
+            return value.decode("latin-1").split(",")[0].strip().startswith("https")
+    return False
+
+
 class UserMiddleware:
-    """Read the session cookie into a context var for this request. The value is an id, not a secret."""
+    """Every API request is the shared demo shop, and the response sets that session.
+
+    A missing cookie, or a cookie for an older per-visit shop, is replaced.
+    The cookie value is an HMAC of the shop id, not a credential.
+    """
 
     def __init__(self, app):
         self.app = app
@@ -171,9 +175,27 @@ class UserMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        token = set_request_user(read_session(_cookie_from_scope(scope, COOKIE)))
+        path = scope.get("path") or ""
+        if not path.startswith("/api"):
+            token = set_request_user(read_session(_cookie_from_scope(scope, COOKIE)))
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                reset_request_user(token)
+            return
+        demo_id = ensure_demo_shop_id()
+        incoming = read_session(_cookie_from_scope(scope, COOKIE))
+        token = set_request_user(demo_id)
+        secure = _request_is_secure(scope)
+
+        async def send_session(message):
+            if message["type"] == "http.response.start" and incoming != demo_id:
+                headers = MutableHeaders(scope=message)
+                headers.append("set-cookie", session_cookie_header(demo_id, secure=secure))
+            await send(message)
+
         try:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, send_session)
         finally:
             reset_request_user(token)
 
@@ -224,24 +246,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/config")
     def config():
-        body = public_config()
-        body["google_signin"] = google_enabled()
-        return body
-
-    def _set_session(response: Response, request: Request, user_id: int) -> None:
-        response.set_cookie(
-            COOKIE,
-            sign_session(user_id),
-            httponly=True,
-            samesite="lax",
-            max_age=60 * 60 * 24 * 30,
-            path="/",
-            secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").startswith("https"),
-        )
-
-    @app.get("/api/auth/config")
-    def auth_config():
-        return {"google": google_enabled(), "demo": True}
+        return public_config()
 
     @app.get("/api/auth/me")
     def auth_me(db: Session = Depends(get_db)):
@@ -254,65 +259,6 @@ def create_app() -> FastAPI:
         if user is None:
             raise HTTPException(401, "Sign in required")
         return user_public(user)
-
-    @app.post("/api/auth/demo")
-    def auth_demo(request: Request, response: Response, db: Session = Depends(get_db)):
-        from app.billing import now_iso
-
-        user = create_demo_user(db, now_iso())
-        db.commit()
-        _set_session(response, request, user.id)
-        return user_public(user)
-
-    @app.post("/api/auth/plan")
-    def auth_plan(body: PlanIn, db: Session = Depends(get_db)):
-        from app.models import User
-
-        user_id = acting_user_id(db)
-        if user_id is None:
-            raise HTTPException(401, "Sign in required")
-        if body.plan not in {"free", "pro"}:
-            raise HTTPException(400, "Plan must be free or pro")
-        user = db.get(User, user_id)
-        if user is None:
-            raise HTTPException(401, "Sign in required")
-        user.plan = body.plan
-        db.commit()
-        return user_public(user)
-
-    @app.post("/api/auth/logout")
-    def auth_logout(response: Response):
-        response.delete_cookie(COOKIE, path="/")
-        return {"ok": True}
-
-    @app.get("/api/auth/google")
-    def auth_google(request: Request):
-        if not google_enabled():
-            raise HTTPException(404, "Google sign-in is not configured on this server.")
-        state = secrets.token_urlsafe(24)
-        response = RedirectResponse(google_auth_url(request, state), status_code=302)
-        response.set_cookie(STATE_COOKIE, state, httponly=True, samesite="lax", max_age=600, path="/")
-        return response
-
-    @app.get("/api/auth/google/callback")
-    def auth_google_callback(request: Request, db: Session = Depends(get_db), code: str = "", state: str = ""):
-        if not google_enabled():
-            raise HTTPException(404, "Google sign-in is not configured on this server.")
-        expected = request.cookies.get(STATE_COOKIE, "")
-        if not state or not expected or not secrets.compare_digest(state, expected):
-            raise HTTPException(400, "Google sign-in could not be confirmed. Start it again.")
-        try:
-            profile = exchange_google_code(request, code)
-            from app.billing import now_iso
-
-            user = upsert_google_user(db, profile, now_iso())
-            db.commit()
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(502, "Google sign-in did not complete.") from exc
-        response = RedirectResponse("/app", status_code=302)
-        _set_session(response, request, user.id)
-        response.delete_cookie(STATE_COOKIE, path="/")
-        return response
 
     @app.get("/api/catalogue")
     def list_catalogue(db: Session = Depends(get_db)):

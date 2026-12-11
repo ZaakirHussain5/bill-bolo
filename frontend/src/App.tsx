@@ -147,12 +147,6 @@ export function App() {
     }
   }
 
-  function signOut() {
-    void api.logout().finally(() => {
-      window.location.href = "/app";
-    });
-  }
-
   function onMic() {
     const control = micRef.current;
     if (!control) return;
@@ -182,9 +176,6 @@ export function App() {
               <p className="mt-1 hidden text-[12px] text-ink-soft md:block">{t.tagline}</p>
             </div>
             <div className="ml-auto flex items-center gap-1">
-              <button type="button" onClick={signOut} className="hidden h-10 rounded-full px-3 text-[14px] font-medium text-ink-soft md:inline">
-                {t.signOut}
-              </button>
               <LanguageMenu value={lang} onChange={changeLang} label={t.language} />
             </div>
           </header>
@@ -254,7 +245,6 @@ export function App() {
             setMore(false);
           }}
           onMic={onMic}
-          onSignOut={signOut}
         />
 
         {share ? <ShareSheet bill={share} layout={layout} onClose={() => setShare(null)} /> : null}
@@ -327,7 +317,6 @@ function BottomNav({
   onMore,
   onNavigate,
   onMic,
-  onSignOut,
 }: {
   screen: Screen;
   listening: boolean;
@@ -335,7 +324,6 @@ function BottomNav({
   onMore: () => void;
   onNavigate: (screen: Screen) => void;
   onMic: () => void;
-  onSignOut: () => void;
 }) {
   const { t } = useLang();
   const [hover, setHover] = useState(false);
@@ -393,7 +381,6 @@ function BottomNav({
             <MoreRow icon={<ChatIcon />} label={t.tabWhatsApp} active={screen === "whatsapp"} onClick={() => onNavigate("whatsapp")} testId="more-whatsapp" />
             <MoreRow icon={<ChartIcon />} label={t.tabReports} active={screen === "reports"} onClick={() => onNavigate("reports")} testId="more-reports" />
             <MoreRow icon={<LayoutIcon />} label={t.tabLayout} active={screen === "layout"} onClick={() => onNavigate("layout")} testId="more-layout" />
-            <MoreRow icon={<span className="text-[16px]">↪</span>} label={t.signOut} active={false} onClick={onSignOut} testId="sign-out" />
           </div>
         </div>
       ) : null}

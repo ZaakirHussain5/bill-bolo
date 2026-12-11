@@ -86,12 +86,10 @@ def test_voice_note_saves_an_order_with_meta_accepted(client, monkeypatch):
     assert "919845725232" not in raw
 
 
-def test_orders_endpoint_needs_sign_in_and_lists_newest_first(client, monkeypatch):
+def test_orders_endpoint_lists_newest_first_for_the_demo_session(client, monkeypatch):
     store, graph = _voice_order(client, monkeypatch)
     graph.media["media-2"] = (b"OggSvoice-2", "audio/ogg; codecs=opus")
-    assert client.get("/api/whatsapp/orders").status_code == 401
 
-    client.post("/api/auth/demo")
     response = client.get("/api/whatsapp/orders")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
@@ -117,7 +115,6 @@ def test_orders_endpoint_needs_sign_in_and_lists_newest_first(client, monkeypatc
 def test_viewer_allowlist(client, monkeypatch):
     _voice_order(client, monkeypatch)
     monkeypatch.setenv("WHATSAPP_ORDERS_VIEWERS", "owner@example.com")
-    client.post("/api/auth/demo")
     assert client.get("/api/whatsapp/orders").status_code == 403
 
 
@@ -170,7 +167,6 @@ def test_text_question_does_not_create_an_order(client, monkeypatch):
 def test_orders_are_scoped_to_the_whatsapp_number(client, monkeypatch):
     store, graph = _voice_order(client, monkeypatch)
     monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "other-number")
-    client.post("/api/auth/demo")
     assert client.get("/api/whatsapp/orders").json()["orders"] == []
 
 
