@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en" data-tab="sales" data-chat="0">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bill Bolo — Reports mockup (sample data)</title>
+  <link rel="stylesheet" href="fonts/fonts.css" />
+  <style>
+    :root {
+      --ink: #1f2a4d;
+      --soft: #5c6788;
+      --marigold: #f2a43a;
+      --cream: #f4efe6;
+      --paper: #fff;
+      --line: rgba(31, 42, 77, 0.1);
+      --shadow: 0 12px 40px rgba(31, 42, 77, 0.07);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--cream); color: var(--ink); }
+    body {
+      font-family: Jost, "Noto Sans Devanagari", sans-serif;
+      min-height: 100vh;
+      padding-bottom: 108px;
+    }
+    button, input { font-family: inherit; }
+    button { border: 0; background: none; color: inherit; cursor: pointer; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    header.top {
+      display: flex; align-items: center; gap: 12px;
+      padding: 16px 20px 8px;
+      max-width: 1180px; margin: 0 auto;
+    }
+    .logo {
+      width: 40px; height: 40px; border-radius: 12px; background: var(--marigold);
+      display: grid; place-items: center; flex: none;
+      box-shadow: 0 10px 24px rgba(242, 164, 58, 0.38);
+    }
+    header.top h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+    header.top p { margin: 2px 0 0; font-size: 12px; color: var(--soft); }
+    .lang {
+      margin-left: auto; height: 36px; padding: 0 12px; border-radius: 999px;
+      background: var(--ink); color: #faf6ee; font-weight: 600; font-size: 14px;
+    }
+
+    .toolbar {
+      max-width: 1180px; margin: 0 auto; padding: 8px 20px 0;
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    }
+    .badge {
+      display: inline-flex; align-items: center; height: 28px; padding: 0 10px;
+      border-radius: 999px; background: #fff4e2; color: #8a5a12;
+      font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+    }
+    .shop { font-size: 13px; color: var(--soft); }
+    .chips { display: flex; gap: 6px; margin-left: auto; }
+    .chip, .tab {
+      height: 36px; padding: 0 12px; border-radius: 999px; font-size: 14px; font-weight: 600;
+      color: var(--soft); background: transparent;
+    }
+    .chip.on { background: var(--ink); color: #faf6ee; }
+    .chip:not(.on), .tab { background: rgba(255,255,255,0.55); }
+    .ask {
+      height: 40px; padding: 0 16px; border-radius: 999px; background: var(--marigold);
+      color: white; font-weight: 700; font-size: 14px;
+      box-shadow: 0 8px 18px rgba(242, 164, 58, 0.35);
+    }
+    html[data-chat="1"] .ask { background: var(--ink); box-shadow: none; }
+
+    .tabs {
+      max-width: 1180px; margin: 10px auto 0; padding: 0 20px;
+      display: flex; gap: 6px; overflow-x: auto;
+    }
+    .tab[aria-selected="true"] { background: white; color: var(--ink); box-shadow: var(--shadow); }
+    html[data-tab="sales"] .tab-sales,
+    html[data-tab="customers"] .tab-customers,
+    html[data-tab="items"] .tab-items,
+    html[data-tab="gst"] .tab-gst,
+    html[data-tab="stock"] .tab-stock { background: white; color: var(--ink); box-shadow: var(--shadow); }
+
+    .workspace {
+      max-width: 1180px; margin: 12px auto 0; padding: 0 20px;
+      display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start;
+    }
+    html[data-chat="1"] .workspace { grid-template-columns: minmax(0, 1fr) 400px; }
+    .panel { display: none; }
+    html[data-tab="sales"] .panel-sales,
+    html[data-tab="customers"] .panel-customers,
+    html[data-tab="items"] .panel-items,
+    html[data-tab="gst"] .panel-gst,
+    html[data-tab="stock"] .panel-stock { display: block; }
+
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .kpi, .card {
+      background: white; border-radius: 22px; box-shadow: var(--shadow); padding: 14px 16px;
+    }
+    .kpi .k, .card h2 {
+      margin: 0; font-size: 11px; font-weight: 700; letter-spacing: 0.14em;
+      text-transform: uppercase; color: var(--soft);
+    }
+    .kpi .n { margin: 6px 0 0; font-size: 28px; font-weight: 600; letter-spacing: -0.03em; }
+    .kpi .s { margin: 4px 0 0; font-size: 12px; color: var(--soft); }
+    .grid-2 { display: grid; grid-template-columns: 1.3fr 0.9fr; gap: 12px; margin-top: 12px; }
+    .card h2 { margin-bottom: 12px; }
+    .card .note { margin: 10px 0 0; font-size: 12px; color: var(--soft); line-height: 1.4; }
+
+    .vbars { display: flex; align-items: flex-end; gap: 10px; height: 160px; }
+    .vbar { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
+    .vbar i {
+      display: block; width: 100%; max-width: 42px; border-radius: 8px 8px 4px 4px;
+      background: #f6e2c2;
+    }
+    .vbar.hot i { background: var(--marigold); }
+    .vbar b { font-size: 11px; font-weight: 600; }
+    .vbar span { font-size: 11px; color: var(--soft); text-align: center; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th { text-align: left; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--soft); font-weight: 700; padding: 0 0 8px; }
+    td { padding: 8px 0; border-top: 1px solid var(--line); vertical-align: middle; }
+    td.r, th.r { text-align: right; padding-left: 10px; white-space: nowrap; }
+    .who small { display: block; color: var(--soft); font-size: 12px; }
+    .pill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .pill.repeat { background: #e3f5ea; color: #17663a; }
+    .pill.once { background: #f6f1e8; color: var(--soft); }
+    .pill.walk { background: #fff4e2; color: #8a5a12; }
+    .hbar { height: 8px; border-radius: 99px; background: #f6e2c2; margin-top: 6px; }
+    .hbar i { display: block; height: 100%; border-radius: 99px; background: var(--marigold); }
+
+    .soon {
+      max-width: 460px; margin: 28px auto; text-align: center; padding: 36px 28px;
+    }
+    .soon h2 { font-size: 28px; letter-spacing: -0.03em; text-transform: none; color: var(--ink); font-weight: 600; letter-spacing: 0; margin: 8px 0; }
+    .soon p { margin: 0; color: var(--soft); font-size: 15px; line-height: 1.5; }
+    .soon .k { color: var(--marigold); }
+
+    .chat { display: none; flex-direction: column; gap: 10px; }
+    html[data-chat="1"] .chat { display: flex; }
+    .chat-head h2 { margin: 0; font-size: 22px; letter-spacing: -0.03em; }
+    .chat-head p { margin: 4px 0 0; font-size: 13px; color: var(--soft); line-height: 1.4; }
+    .bubble {
+      align-self: flex-end; max-width: 92%; background: var(--ink); color: #faf6ee;
+      border-radius: 18px 18px 6px 18px; padding: 10px 14px; font-size: 15px; font-weight: 500;
+    }
+    .bubble small { display: block; opacity: 0.65; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 4px; }
+    .answer { padding: 14px; }
+    .answer h3 { margin: 0; font-size: 16px; line-height: 1.35; font-weight: 600; }
+    .spoken {
+      display: flex; gap: 8px; align-items: flex-start; margin-top: 10px;
+      background: #fff7ea; border-radius: 14px; padding: 8px 10px; font-size: 13px; line-height: 1.35;
+    }
+    .spoken b { display: block; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: #8a5a12; }
+    .eq { display: flex; gap: 2px; align-items: flex-end; height: 16px; padding-top: 8px; }
+    .eq i { width: 3px; background: var(--marigold); border-radius: 2px; display: block; }
+    .mini { margin-top: 12px; display: grid; gap: 7px; }
+    .mini .row { display: grid; grid-template-columns: 92px 1fr 72px; gap: 8px; align-items: center; font-size: 12px; }
+    .mini .track { height: 8px; background: #f6f1e8; border-radius: 99px; }
+    .mini .track i { display: block; height: 100%; background: var(--ink); border-radius: 99px; }
+    details { margin-top: 12px; }
+    summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--ink); }
+    pre {
+      margin: 8px 0 0; padding: 10px; border-radius: 12px; background: #f6f1e8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px; line-height: 1.45; white-space: pre-wrap; color: var(--ink);
+    }
+    .src { margin: 8px 0 0; font-size: 12px; color: var(--soft); line-height: 1.4; }
+    .prompts { display: flex; flex-wrap: wrap; gap: 6px; }
+    .prompts button {
+      border-radius: 999px; background: white; box-shadow: var(--shadow);
+      padding: 8px 10px; font-size: 12px; font-weight: 600; text-align: left; color: var(--ink);
+    }
+    .composer {
+      display: flex; gap: 8px; align-items: center; background: white; border-radius: 999px;
+      box-shadow: var(--shadow); padding: 6px 6px 6px 14px;
+    }
+    .composer input {
+      flex: 1; border: 0; outline: none; font-size: 15px; background: transparent; min-width: 0;
+    }
+    .mic {
+      width: 44px; height: 44px; border-radius: 50%; background: var(--marigold); color: white;
+      display: grid; place-items: center; flex: none;
+      box-shadow: 0 8px 18px rgba(242, 164, 58, 0.35);
+    }
+
+    nav.dock {
+      position: fixed; z-index: 5; left: 50%; bottom: 16px; transform: translateX(-50%);
+      display: flex; align-items: flex-end; gap: 2px; background: white; border-radius: 999px;
+      padding: 8px; box-shadow: var(--shadow);
+    }
+    nav.dock button { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 10px; border-radius: 14px; color: var(--soft); font-size: 13px; font-weight: 600; }
+    nav.dock button.on { background: var(--ink); color: white; }
+    nav.dock .big {
+      width: 56px; height: 56px; border-radius: 50%; padding: 0; justify-content: center;
+      background: var(--marigold); color: white; margin-top: -18px;
+      box-shadow: 0 10px 24px rgba(242, 164, 58, 0.38);
+    }
+    .phone-only { display: none; }
+
+    @media (max-width: 800px) {
+      header.top, .toolbar, .tabs, .workspace { padding-left: 14px; padding-right: 14px; }
+      header.top p.desk, .lang, .shop, nav.dock .desk { display: none; }
+      .chips { margin-left: 0; }
+      .phone-only { display: initial; }
+      .kpis { grid-template-columns: 1fr 1fr; }
+      .kpi .n { font-size: 22px; }
+      .grid-2 { grid-template-columns: 1fr; }
+      .vbars { height: 120px; }
+      html[data-chat="1"] .workspace { grid-template-columns: 1fr; }
+      html[data-chat="1"] .report, html[data-chat="1"] .tabs, html[data-chat="1"] .chips, html[data-chat="1"] .ask { display: none; }
+      nav.dock {
+        left: 0; right: 0; bottom: 0; transform: none; border-radius: 0;
+        display: grid; grid-template-columns: repeat(5, 1fr); justify-items: center;
+        padding: 6px 4px 10px; box-shadow: none; border-top: 1px solid var(--line);
+      }
+      nav.dock button { flex-direction: column; gap: 2px; height: auto; min-height: 48px; padding: 4px; font-size: 11px; background: none; color: var(--soft); }
+      nav.dock button.on { background: none; color: var(--ink); }
+      nav.dock .big { width: 58px; height: 58px; margin-top: -22px; }
+      .gst-desk { display: none; }
+      body { padding-bottom: 92px; }
+    }
+    @media (min-width: 801px) {
+      .gst-phone, nav.dock .phone-only { display: none !important; }
+    }
+  </style>
+  <script>
+    (function () {
+      var q = new URLSearchParams(location.search);
+      var root = document.documentElement;
+      root.dataset.tab = q.get("tab") || "sales";
+      root.dataset.chat = q.get("chat") || "0";
+    })();
+  </script>
+</head>
+<body>
+  <header class="top">
+    <div class="logo" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="9" y="3" width="6" height="11" rx="3" fill="#fff"/><path d="M6 11a6 6 0 0 0 12 0" stroke="#fff" stroke-width="2"/><path d="M12 17v3" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
+    </div>
+    <div>
+      <h1>Bill Bolo</h1>
+      <p class="desk">Sample shop · speak a question about the bills</p>
+    </div>
+    <div class="lang">English</div>
+  </header>
+
+  <div class="toolbar">
+    <span class="badge">Sample data</span>
+    <span class="shop">Sharma Kirana · not a live shop</span>
+    <div class="chips" aria-label="Date range">
+      <button class="chip" type="button">Today</button>
+      <button class="chip" type="button">This week</button>
+      <button class="chip on" type="button">Last month</button>
+    </div>
+    <button class="ask" type="button">Ask</button>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="Reports">
+    <button class="tab tab-sales" type="button" data-for="sales">Sales</button>
+    <button class="tab tab-customers" type="button" data-for="customers">Customers</button>
+    <button class="tab tab-items" type="button" data-for="items">Items</button>
+    <button class="tab tab-gst" type="button" data-for="gst">GST</button>
+    <button class="tab tab-stock" type="button" data-for="stock">Stock</button>
+  </div>
+
+  <div class="workspace">
+    <div class="report">
+      <section class="panel panel-sales" aria-label="Sales">
+        <div class="kpis">
+          <article class="kpi"><p class="k">Sales</p><p class="n num">₹41,060</p><p class="s">Paid, to the rupee</p></article>
+          <article class="kpi"><p class="k">Bills</p><p class="n num">148</p><p class="s">Closed · November</p></article>
+          <article class="kpi"><p class="k">Average</p><p class="n num">₹277.43</p><p class="s">Per bill</p></article>
+          <article class="kpi"><p class="k">GST</p><p class="n num">₹2,197</p><p class="s">Inside the prices</p></article>
+        </div>
+        <div class="grid-2">
+          <article class="card">
+            <h2>Sales by week</h2>
+            <div class="vbars" aria-hidden="true">
+              <div class="vbar"><b class="num">8.2k</b><i style="height:79%"></i><span>1–7</span></div>
+              <div class="vbar"><b class="num">9.1k</b><i style="height:88%"></i><span>8–14</span></div>
+              <div class="vbar"><b class="num">7.8k</b><i style="height:75%"></i><span>15–21</span></div>
+              <div class="vbar hot"><b class="num">10.4k</b><i style="height:100%"></i><span>22–28</span></div>
+              <div class="vbar"><b class="num">5.6k</b><i style="height:53%"></i><span>29–30</span></div>
+            </div>
+            <p class="note">November 2026 · sample shop. The tall week is 22–28 Nov, ₹10,400.</p>
+          </article>
+          <article class="card">
+            <h2>By week</h2>
+            <table>
+              <thead><tr><th>Week</th><th class="r">Sales</th></tr></thead>
+              <tbody>
+                <tr><td>1–7 Nov</td><td class="r num">₹8,200</td></tr>
+                <tr><td>8–14 Nov</td><td class="r num">₹9,100</td></tr>
+                <tr><td>15–21 Nov</td><td class="r num">₹7,800</td></tr>
+                <tr><td>22–28 Nov</td><td class="r num">₹10,400</td></tr>
+                <tr><td>29–30 Nov</td><td class="r num">₹5,560</td></tr>
+                <tr><td><strong>November</strong></td><td class="r num"><strong>₹41,060</strong></td></tr>
+              </tbody>
+            </table>
+          </article>
+        </div>
+      </section>
+
+      <section class="panel panel-customers" aria-label="Customers">
+        <div class="kpis">
+          <article class="kpi"><p class="k">Best repeat</p><p class="n" style="font-size:22px">Ramesh Kumar</p><p class="s">₹9,240 · 18 bills</p></article>
+          <article class="kpi"><p class="k">Repeat names</p><p class="n num">3</p><p class="s">Came back at least twice</p></article>
+          <article class="kpi"><p class="k">One-off</p><p class="n num">24</p><p class="s">A single bill each</p></article>
+          <article class="kpi"><p class="k">Walk-in</p><p class="n num">₹16,420</p><p class="s">86 bills with no name</p></article>
+        </div>
+        <article class="card" style="margin-top:12px">
+          <h2>Top repeat customers</h2>
+          <table>
+            <thead><tr><th>Customer</th><th class="r">Bills</th><th class="r">Sales</th><th></th></tr></thead>
+            <tbody>
+              <tr><td class="who">Ramesh Kumar<small>Most sales among people who came back</small></td><td class="r num">18</td><td class="r num">₹9,240</td><td><span class="pill repeat">Repeat</span></td></tr>
+              <tr><td>Anita Rao</td><td class="r num">11</td><td class="r num">₹6,180</td><td><span class="pill repeat">Repeat</span></td></tr>
+              <tr><td>Imran Sheikh</td><td class="r num">9</td><td class="r num">₹4,860</td><td><span class="pill repeat">Repeat</span></td></tr>
+              <tr><td>Walk-in</td><td class="r num">86</td><td class="r num">₹16,420</td><td><span class="pill walk">No name</span></td></tr>
+              <tr><td>Kiran Joshi</td><td class="r num">1</td><td class="r num">₹860</td><td><span class="pill once">One-off</span></td></tr>
+              <tr><td>23 other one-off names</td><td class="r num">23</td><td class="r num">₹3,500</td><td><span class="pill once">One-off</span></td></tr>
+            </tbody>
+          </table>
+          <p class="note">“Top 3 repeat customers” is Ramesh, Anita and Imran. Walk-in is not a person, so it is left out of that answer.</p>
+        </article>
+      </section>
+
+      <section class="panel panel-items" aria-label="Items">
+        <div class="kpis">
+          <article class="kpi"><p class="k">Sold most</p><p class="n" style="font-size:22px">Amul Taaza</p><p class="s">₹11,760 · 420 packets</p></article>
+          <article class="kpi"><p class="k">Sold least</p><p class="n" style="font-size:22px">Tata Tea</p><p class="s">₹1,160 · 8 packets</p></article>
+          <article class="kpi"><p class="k">Items sold</p><p class="n num">10</p><p class="s">In this sample month</p></article>
+          <article class="kpi"><p class="k">Never sold</p><p class="n" style="font-size:22px">Surf Excel</p><p class="s">On the shelf list, 0 bills</p></article>
+        </div>
+        <article class="card" style="margin-top:12px">
+          <h2>By amount</h2>
+          <table>
+            <thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead>
+            <tbody>
+              <tr><td>Amul Taaza Milk<div class="hbar"><i style="width:100%"></i></div></td><td class="r num">420 pkt</td><td class="r num">₹11,760</td></tr>
+              <tr><td>Aashirvaad Atta<div class="hbar"><i style="width:64%"></i></div></td><td class="r num">180 kg</td><td class="r num">₹7,560</td></tr>
+              <tr><td>Fortune Sunflower Oil<div class="hbar"><i style="width:52%"></i></div></td><td class="r num">40 L</td><td class="r num">₹6,080</td></tr>
+              <tr><td>Sona Masoori Rice<div class="hbar"><i style="width:35%"></i></div></td><td class="r num">70 kg</td><td class="r num">₹4,060</td></tr>
+              <tr><td>Parle-G<div class="hbar"><i style="width:24%"></i></div></td><td class="r num">280 pkt</td><td class="r num">₹2,800</td></tr>
+              <tr><td>Tata Tea Gold<div class="hbar"><i style="width:10%"></i></div></td><td class="r num">8 pkt</td><td class="r num">₹1,160</td></tr>
+            </tbody>
+          </table>
+          <p class="note">Slow-moving answers use this list, lowest first, and can include items that sold none. That is sales, not stock on the shelf.</p>
+        </article>
+      </section>
+
+      <section class="panel panel-gst" aria-label="GST">
+        <div class="kpis">
+          <article class="kpi"><p class="k">Taxable</p><p class="n num" style="font-size:24px">₹38,863.36</p><p class="s">After discount, before tax</p></article>
+          <article class="kpi"><p class="k">CGST</p><p class="n num" style="font-size:24px">₹1,098.32</p><p class="s">Local bills</p></article>
+          <article class="kpi"><p class="k">SGST</p><p class="n num" style="font-size:24px">₹1,098.32</p><p class="s">Local bills</p></article>
+          <article class="kpi"><p class="k">IGST</p><p class="n num" style="font-size:24px">₹0.00</p><p class="s">No other-state bill</p></article>
+        </div>
+        <article class="card gst-desk" style="margin-top:12px">
+          <h2>By rate</h2>
+          <table>
+            <thead><tr><th>Rate</th><th class="r">Taxable</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">IGST</th><th class="r">Gross</th></tr></thead>
+            <tbody>
+              <tr><td>0%</td><td class="r num">₹3,200.00</td><td class="r num">—</td><td class="r num">—</td><td class="r num">—</td><td class="r num">₹3,200.00</td></tr>
+              <tr><td>5%</td><td class="r num">₹31,790.48</td><td class="r num">₹794.76</td><td class="r num">₹794.76</td><td class="r num">—</td><td class="r num">₹33,380.00</td></tr>
+              <tr><td>12%</td><td class="r num">₹1,500.00</td><td class="r num">₹90.00</td><td class="r num">₹90.00</td><td class="r num">—</td><td class="r num">₹1,680.00</td></tr>
+              <tr><td>18%</td><td class="r num">₹2,372.88</td><td class="r num">₹213.56</td><td class="r num">₹213.56</td><td class="r num">—</td><td class="r num">₹2,800.00</td></tr>
+              <tr><td><strong>Total</strong></td><td class="r num"><strong>₹38,863.36</strong></td><td class="r num"><strong>₹1,098.32</strong></td><td class="r num"><strong>₹1,098.32</strong></td><td class="r num"><strong>₹0.00</strong></td><td class="r num"><strong>₹41,060.00</strong></td></tr>
+            </tbody>
+          </table>
+          <p class="note">Same split as the bill. Prices are GST-inclusive. Taxable + CGST + SGST + IGST = ₹41,060. Round-off in this sample month is ₹0.00.</p>
+        </article>
+        <div class="gst-phone" style="margin-top:12px; display:grid; gap:8px;">
+          <article class="card"><h2>0%</h2><p class="note" style="margin:0">Taxable ₹3,200.00 · gross ₹3,200.00</p></article>
+          <article class="card"><h2>5%</h2><p class="note" style="margin:0">Taxable ₹31,790.48 · CGST ₹794.76 · SGST ₹794.76</p></article>
+          <article class="card"><h2>12%</h2><p class="note" style="margin:0">Taxable ₹1,500.00 · CGST ₹90.00 · SGST ₹90.00</p></article>
+          <article class="card"><h2>18%</h2><p class="note" style="margin:0">Taxable ₹2,372.88 · CGST ₹213.56 · SGST ₹213.56</p></article>
+        </div>
+      </section>
+
+      <section class="panel panel-stock" aria-label="Stock">
+        <article class="card soon">
+          <p class="k">Stock</p>
+          <h2>Coming soon</h2>
+          <p>The catalogue stores a price and a GST rate, not how many are on the shelf. This tab stays empty until a count is added. Asking “what’s running low?” gets a straight no, not a guessed number.</p>
+        </article>
+      </section>
+    </div>
+
+    <aside class="chat" aria-label="Talk to your data">
+      <div class="chat-head">
+        <h2>Ask your bills</h2>
+        <p>Speak or type. The answer is spoken back. Figures come from this shop’s sample bills.</p>
+      </div>
+      <div class="bubble">
+        <small>You asked</small>
+        Which day in November did milk sell the most?
+      </div>
+      <article class="card answer">
+        <h3>Saturday 14 November. Milk sold ₹1,848 that day, from 66 packets.</h3>
+        <div class="spoken">
+          <span class="eq" aria-hidden="true"><i style="height:8px"></i><i style="height:14px"></i><i style="height:10px"></i><i style="height:16px"></i><i style="height:7px"></i></span>
+          <span><b>Spoken reply</b>Saturday 14 November. Milk sold 1,848 rupees, from 66 packets.</span>
+        </div>
+        <div class="mini" aria-label="Busiest days for milk">
+          <div class="row"><span>Sat 14 Nov</span><span class="track"><i style="width:100%"></i></span><span class="num">₹1,848</span></div>
+          <div class="row"><span>Sun 15 Nov</span><span class="track"><i style="width:82%"></i></span><span class="num">₹1,512</span></div>
+          <div class="row"><span>Sat 21 Nov</span><span class="track"><i style="width:73%"></i></span><span class="num">₹1,344</span></div>
+          <div class="row"><span>Sat 7 Nov</span><span class="track"><i style="width:62%"></i></span><span class="num">₹1,148</span></div>
+          <div class="row"><span>Fri 27 Nov</span><span class="track"><i style="width:59%"></i></span><span class="num">₹1,092</span></div>
+        </div>
+        <details open>
+          <summary>How I got this</summary>
+          <pre>SELECT sale_date, SUM(qty) AS qty, SUM(amount) AS amount
+FROM shop_lines
+WHERE name = 'Amul Taaza Milk'
+  AND sale_date &gt;= '2026-11-01'
+  AND sale_date &lt; '2026-12-01'
+GROUP BY sale_date
+ORDER BY amount DESC
+LIMIT 5</pre>
+          <p class="src">One SELECT on this shop’s views. 5 rows. The rupee figures are those rows, not a guess. An open question takes this path. “Which item sold the most?” is answered the same way, without calling the model.</p>
+        </details>
+      </article>
+      <div class="prompts" aria-label="Example questions">
+        <button type="button">Show sales for last month</button>
+        <button type="button">Which item sold the most?</button>
+        <button type="button">Which sold the least?</button>
+        <button type="button">Top 3 repeat customers</button>
+        <button type="button">Aaj kitna bika?</button>
+        <button type="button">पिछले महीने की बिक्री दिखाओ</button>
+      </div>
+      <form class="composer" action="#" onsubmit="return false">
+        <input aria-label="Ask about this shop" placeholder="Ask in Hindi, English or Hinglish" />
+        <button class="mic" type="button" aria-label="Ask by voice">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="9" y="3" width="6" height="11" rx="3" fill="#fff"/><path d="M6 11a6 6 0 0 0 12 0" stroke="#fff" stroke-width="2"/><path d="M12 17v3" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </form>
+    </aside>
+  </div>
+
+  <nav class="dock" aria-label="Sections">
+    <button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="4" y="5" width="16" height="14" rx="2" stroke="currentColor" stroke-width="2"/></svg> Billing</button>
+    <button class="desk" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M4 8h16M4 12h16M4 16h10" stroke="currentColor" stroke-width="2"/></svg> Catalogue</button>
+    <button class="desk" type="button">Customers</button>
+    <button class="big" type="button" aria-label="Microphone"><svg width="22" height="22" viewBox="0 0 24 24" fill="none"><rect x="9" y="3" width="6" height="11" rx="3" fill="#fff"/><path d="M6 11a6 6 0 0 0 12 0" stroke="#fff" stroke-width="2"/></svg></button>
+    <button type="button">History</button>
+    <button class="on desk" type="button">Reports</button>
+    <button class="desk" type="button">Layout</button>
+    <button class="phone-only on" type="button">More</button>
+  </nav>
+</body>
+</html>
