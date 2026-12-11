@@ -26,7 +26,7 @@ More: [tablet](docs/screenshots/billing-tablet.png) · [“Which one?” disambi
   - a quantity with no item (“two”) → “Which item do you want 2 of?” → answer “Maggi”
   - an ambiguous name (“one soap”) still shows the **Which one?** chips.
 
-**Live demo:** https://bill-bolo.vercel.app (Vercel; open in Chrome for the mic. Demo data resets on cold start.) The counter is at `/app`. `/` explains the product. WhatsApp voice-note billing is a working MVP on this branch (see below); it is not on the live site until this branch is merged.
+**Live demo:** https://bill-bolo.vercel.app (Vercel; open in Chrome for the mic. Demo data resets on cold start.) The site opens on the billing screen. WhatsApp voice-note billing is a working MVP on this branch (see below); it is not on the live site until this branch is merged.
 
 ## Quickstart
 
@@ -81,41 +81,20 @@ Docker Compose reads a `.env` file in this directory (see `.env.example`) and in
 | `UPI_PAYEE_NAME` | optional | `Bill Bolo` | Payee name (`pn`) on the UPI URI. |
 | `DATABASE_PATH` | optional | `/data/billbolo.db` in Docker, `data/billbolo.db` locally | SQLite file, used when `DATABASE_URL` is unset. The Docker volume keeps it across restarts. On Vercel this is `/tmp/billbolo.db` and it is wiped on a cold start. |
 | `DATABASE_URL` | optional | empty | Postgres URL. `postgres://` and `postgresql://` are loaded with psycopg (`postgresql+psycopg://`). When this is set, SQLite is not used. This repo does not provision a database. |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | empty | Google sign-in. If either is missing, the Google button is hidden and demo sign-in is offered. |
-| `GOOGLE_REDIRECT_URI` | optional | `{public origin}/api/auth/google/callback` | Override only if the app cannot see its own public origin. |
 | `SESSION_SECRET` | optional | a fixed demo value | HMAC key for the session cookie. Set a long random string before a public deploy. The demo default is not a secret. |
 | `STATIC_DIR` | optional | `/app/static` in Docker | Built frontend. FastAPI serves it on the same port as `/api`. |
 
-## Google sign-in
+## Demo shop
 
-The counter at `/app` asks for a sign-in, then a plan, then the bill. Plans are **Free** and **Pro**. The screen says that no payment is taken. Both plans open the same demo. Nothing is charged and no payment provider is called.
+The site opens on the billing screen. There is no sign-in and no plan step. The first request starts a session for one shared shop, `demo@billbolo.local`. Catalogue edits, bills, the layout and WhatsApp orders stay on that shop, including across browsers, for as long as the database does. An old cookie from a previous per-visit shop is replaced with this one.
 
-Without `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, the Google button is hidden. **Demo sign-in** creates a local shop named Demo shop. It does not talk to Google.
+`SESSION_SECRET` signs the session cookie. Set a long random string on Vercel. If it is empty, the cookie is signed with a fixed demo value that anyone can read in this repository.
 
-What to create in Google Cloud Console, when you want the real button:
-
-1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or pick a project.
-2. **APIs & Services → OAuth consent screen**. User type **External**. App name `Bill Bolo`. Add a support email. Scopes are the default non-sensitive ones: `openid`, `email`, `profile`. While the app is in **Testing**, add the Google accounts that should be allowed to sign in.
-3. **APIs & Services → Credentials → Create credentials → OAuth client ID → Web application**.
-4. **Authorized JavaScript origins**
-   - `http://localhost:8080`
-   - `https://bill-bolo.vercel.app`
-   - the preview origin Vercel gives this pull request, `https://<name>.vercel.app`
-5. **Authorized redirect URIs** (the path is fixed)
-   - `http://localhost:8080/api/auth/google/callback`
-   - `https://bill-bolo.vercel.app/api/auth/google/callback`
-   - `https://<preview>.vercel.app/api/auth/google/callback`
-6. Copy the client id and client secret into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on Vercel (and in a local `.env`). Do not commit them.
-7. Set `SESSION_SECRET` to a long random string on Vercel. If it is empty, the cookie is signed with a fixed demo value that anyone can read in this repository.
-8. Set `GOOGLE_REDIRECT_URI` only if the host the app sees is not the public one. Otherwise leave it empty. The app builds the redirect as `{origin}/api/auth/google/callback`, using `X-Forwarded-Proto` and `X-Forwarded-Host` when a proxy sends them.
-
-After the first Google sign-in the plan screen is shown. Pick Free or Pro. The choice is stored on the user row. Sign out is in the counter header.
-
-Bills and the layout text are kept per signed-in user. The catalogue stays shared. With no cookie, the API still serves one anonymous shop, which is what the tests use.
+The catalogue is shared. Bills and layout text are kept on the demo shop. WhatsApp orders are scoped to `WHATSAPP_PHONE_NUMBER_ID`.
 
 ## Database
 
-SQLite is the default. On Vercel the file is `/tmp/billbolo.db` and a cold start creates it again, so bills and sign-ins disappear. Set `DATABASE_URL` to a Postgres URL you already have (for example a Neon or Supabase free database) and the app uses that instead. `postgres://` and `postgresql://` are rewritten to `postgresql+psycopg://`. This change does not create the database.
+SQLite is the default. On Vercel the file is `/tmp/billbolo.db` and a cold start creates it again, so bills disappear. Set `DATABASE_URL` to a Postgres URL you already have (for example a Neon or Supabase free database) and the app uses that instead. `postgres://` and `postgresql://` are rewritten to `postgresql+psycopg://`. This change does not create the database.
 
 ## Architecture
 
@@ -199,14 +178,14 @@ Every bill priced from a WhatsApp message is saved as an order (`wa_orders`) bef
 - Stored per order: source, masked sender (`+91 98••• ••232`), voice or text, time, bill number, items with qty, rate and amount, total, and delivery state. The full phone number and the speech transcript are not stored.
 - Delivery state: `sending` → `accepted` (Meta returned a message id) → `sent` / `delivered` / `read` from Meta's status webhooks, or `failed` with Meta's error code. A failed reply is recorded and not retried, so a bill is never sent twice.
 - Logs: Meta's message id on every accepted send, and Meta's error body on a failed one, with the token and anything token-shaped redacted.
-- Who can read it: any signed-in shop (demo sign-in makes a new user each time, and one WhatsApp number serves the shop). Orders are scoped to `WHATSAPP_PHONE_NUMBER_ID`. `WHATSAPP_ORDERS_VIEWERS` narrows it to a list of sign-in emails.
+- Who can read it: the shared demo shop, which every visitor is signed into automatically. Orders are scoped to `WHATSAPP_PHONE_NUMBER_ID`. `WHATSAPP_ORDERS_VIEWERS` narrows it to a list of emails; if that list is set, include `demo@billbolo.local` or the orders tab will refuse the demo.
 - Storage: the app database. **On Vercel this needs `DATABASE_URL` (Postgres).** Without it, the webhook's instance and the page's instance can each have their own `/tmp` SQLite file, so orders may not show up. `/api/whatsapp/health` reports `"durable": true` once Postgres is in use. `POSTGRES_URL` is accepted too.
 
 | Variable | Required | Default | What it does |
 | --- | --- | --- | --- |
 | `WHATSAPP_DISPLAY_NUMBER` | optional | empty | The shop's WhatsApp number as customers dial it, shown in the empty state. Not a secret. |
 | `WHATSAPP_REPLIES_LIVE` | optional | empty | Set to `1` once Meta business verification clears, to hide the "replies paused" note. |
-| `WHATSAPP_ORDERS_VIEWERS` | optional | empty | Comma-separated sign-in emails allowed to read WhatsApp orders. Empty means any signed-in shop. |
+| `WHATSAPP_ORDERS_VIEWERS` | optional | empty | Comma-separated emails allowed to read WhatsApp orders. Empty means the shared demo shop. If set, include `demo@billbolo.local`. |
 
 
 | Variable | Required | Default | What it does |

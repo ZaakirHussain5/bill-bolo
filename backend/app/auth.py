@@ -1,4 +1,4 @@
-"""Signed session cookie and Google's OAuth code flow. No payment.
+"""Session cookie for the one shared demo shop. No sign-in screen.
 
 The cookie is an HMAC, so it survives a process restart. SESSION_SECRET should
 be set wherever the app is public. The fallback is a fixed demo value and is
@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import secrets
 import time
 from contextvars import ContextVar
-from urllib.parse import urlencode
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import env
@@ -23,26 +23,14 @@ from app.models import User
 
 _request_user: ContextVar[int | None] = ContextVar("bill_user", default=None)
 COOKIE = "bb_session"
-STATE_COOKIE = "bb_oauth"
 DEMO_EMAIL = "demo@billbolo.local"
 _MAX_AGE = 60 * 60 * 24 * 30
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 def session_secret() -> str:
-    # A public default so demo sign-in works before Zaakir sets a real secret.
+    # A public default so the demo session works before a real secret is set.
     return env("SESSION_SECRET") or "billbolo-demo-session"
-
-
-def google_client_id() -> str:
-    return env("GOOGLE_CLIENT_ID")
-
-
-def google_client_secret() -> str:
-    return env("GOOGLE_CLIENT_SECRET")
-
-
-def google_enabled() -> bool:
-    return bool(google_client_id() and google_client_secret())
 
 
 def set_request_user(user_id: int | None):
@@ -108,87 +96,61 @@ def user_public(user: User) -> dict:
     }
 
 
-def create_demo_user(db: Session, now_iso: str) -> User:
-    """A new shop for this sign-in. A shared demo user would keep the last plan and skip pricing."""
+def get_or_create_demo_shop(db: Session) -> User:
+    """The one shop every visitor shares. Bills, layout and history stay on this row."""
+    existing = db.scalar(select(User).where(User.email == DEMO_EMAIL))
+    if existing is not None:
+        return existing
     user = User(
-        email=f"demo+{secrets.token_hex(8)}@billbolo.local",
+        email=DEMO_EMAIL,
         name="Demo shop",
         google_sub=None,
         picture="",
         plan="",
-        created_at=now_iso,
+        created_at=datetime.now(_IST).isoformat(timespec="seconds"),
     )
-    db.add(user)
-    db.flush()
-    return user
-
-
-def upsert_google_user(db: Session, profile: dict, now_iso: str) -> User:
-    sub = str(profile.get("sub") or "")
-    email = str(profile.get("email") or "").strip().lower()
-    if not sub or not email:
-        raise ValueError("Google did not return an email.")
-    user = db.scalar(select(User).where(User.google_sub == sub))
-    if user is None:
-        user = db.scalar(select(User).where(User.email == email))
-    if user is None:
-        user = User(email=email, google_sub=sub, name="", picture="", plan="", created_at=now_iso)
+    try:
         db.add(user)
-    user.google_sub = sub
-    user.email = email
-    user.name = str(profile.get("name") or user.name or email)[:160]
-    user.picture = str(profile.get("picture") or "")[:500]
-    db.flush()
-    return user
+        db.commit()
+        db.refresh(user)
+        return user
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(select(User).where(User.email == DEMO_EMAIL))
+        if existing is None:
+            raise
+        return existing
 
 
-def external_base(request) -> str:
-    """The origin the browser used, honouring the proxy headers Vercel sets."""
-    headers = request.headers
-    proto = (headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
-    host = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
-    return f"{proto}://{host}".rstrip("/")
+def ensure_demo_shop_id() -> int:
+    """Open a short session, create the shop if needed, and return its id."""
+    from app.db import SessionLocal, init_db
+
+    if SessionLocal is None:
+        init_db()
+    assert SessionLocal is not None
+    db = SessionLocal()
+    try:
+        return get_or_create_demo_shop(db).id
+    finally:
+        db.close()
 
 
-def google_redirect_uri(request) -> str:
-    override = env("GOOGLE_REDIRECT_URI")
-    if override:
-        return override
-    return f"{external_base(request)}/api/auth/google/callback"
+def session_cookie_header(user_id: int, *, secure: bool) -> str:
+    """Set-Cookie value for the shared shop. The payload is an HMAC, not a password."""
+    from starlette.responses import Response
 
-
-def google_auth_url(request, state: str) -> str:
-    params = {
-        "client_id": google_client_id(),
-        "redirect_uri": google_redirect_uri(request),
-        "response_type": "code",
-        "scope": "openid email profile",
-        "state": state,
-        "prompt": "select_account",
-    }
-    return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)
-
-
-def exchange_google_code(request, code: str) -> dict:
-    token = httpx.post(
-        "https://oauth2.googleapis.com/token",
-        data={
-            "code": code,
-            "client_id": google_client_id(),
-            "client_secret": google_client_secret(),
-            "redirect_uri": google_redirect_uri(request),
-            "grant_type": "authorization_code",
-        },
-        timeout=20.0,
+    response = Response()
+    response.set_cookie(
+        COOKIE,
+        sign_session(user_id),
+        httponly=True,
+        samesite="lax",
+        max_age=_MAX_AGE,
+        path="/",
+        secure=secure,
     )
-    token.raise_for_status()
-    access = token.json().get("access_token")
-    if not access:
-        raise ValueError("Google did not return a token.")
-    profile = httpx.get(
-        "https://www.googleapis.com/oauth2/v3/userinfo",
-        headers={"Authorization": f"Bearer {access}"},
-        timeout=20.0,
-    )
-    profile.raise_for_status()
-    return profile.json()
+    for key, value in response.raw_headers:
+        if key.lower() == b"set-cookie":
+            return value.decode("latin-1")
+    raise RuntimeError("Could not build the session cookie")

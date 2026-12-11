@@ -11,7 +11,7 @@ export function Terms() {
           </span>
           <span className="text-[18px] font-semibold tracking-tight">Bill Bolo</span>
         </a>
-        <a href="/app" className="text-[14px] font-semibold underline">
+        <a href="/" className="text-[14px] font-semibold underline">
           Open the app
         </a>
       </header>
@@ -26,7 +26,7 @@ export function Terms() {
             The figures follow the catalogue and the words that were recognised. Check a bill before you rely on it. Bill Bolo is not a chartered accountant and does not file returns for you.
           </p>
           <p>
-            WhatsApp messages are also covered by Meta’s terms. Speech transcription is performed by OpenAI. Signing in with Google is covered by Google’s terms. Do not send a voice note you do not have the right to share.
+            WhatsApp messages are also covered by Meta’s terms. Speech transcription is performed by OpenAI. Do not send a voice note you do not have the right to share.
           </p>
           <p>
             The service is provided as it is. It can be interrupted, and a bill stored only on the demo server can be lost when that server restarts.

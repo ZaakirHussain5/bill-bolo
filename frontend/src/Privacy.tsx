@@ -11,7 +11,7 @@ export function Privacy() {
           </span>
           <span className="text-[18px] font-semibold tracking-tight">Bill Bolo</span>
         </a>
-        <a href="/app" className="text-[14px] font-semibold underline">
+        <a href="/" className="text-[14px] font-semibold underline">
           Open the app
         </a>
       </header>
@@ -28,7 +28,6 @@ export function Privacy() {
             <li>Bill data: item names, quantities, prices, discounts, and GST. If you say a customer name, phone, GSTIN, or state, that is stored on the bill too.</li>
             <li>The WhatsApp phone number the message came from, so the bill and the PDF can be sent back to that chat.</li>
             <li>Shop text you save in the layout: business name, address, phone, GSTIN, and footer.</li>
-            <li>If you sign in with Google, the account email, name, and profile picture Google returns, used only to keep your bills separate.</li>
           </ul>
           <h2 className="pt-2 text-[20px] font-semibold text-ink">How long it is kept</h2>
           <p>
@@ -36,7 +35,7 @@ export function Privacy() {
           </p>
           <h2 className="pt-2 text-[20px] font-semibold text-ink">Who else sees it</h2>
           <p>
-            OpenAI receives the audio in order to transcribe it. Meta receives and delivers the WhatsApp messages, under WhatsApp’s own terms. Google receives the sign-in only if you choose Google. Bill Bolo does not sell this data.
+            OpenAI receives the audio in order to transcribe it. Meta receives and delivers the WhatsApp messages, under WhatsApp’s own terms. Bill Bolo does not sell this data.
           </p>
           <p>
             Questions about this policy: <a className="underline" href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>

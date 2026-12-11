@@ -69,6 +69,6 @@ def replies_live() -> bool:
 
 
 def orders_viewers() -> set[str]:
-    """Optional allowlist of sign-in emails for the orders view. Empty means any signed-in shop."""
+    """Optional allowlist of emails for the orders view. Empty means the shared demo shop."""
     raw = env("WHATSAPP_ORDERS_VIEWERS")
     return {part.strip().lower() for part in raw.split(",") if part.strip()}

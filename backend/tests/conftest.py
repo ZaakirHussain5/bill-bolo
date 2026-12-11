@@ -13,9 +13,6 @@ os.environ.pop("GROQ_API_KEY", None)
 os.environ.pop("SARVAM_API_KEY", None)
 os.environ.pop("DATABASE_URL", None)
 os.environ.pop("POSTGRES_URL", None)
-os.environ.pop("GOOGLE_CLIENT_ID", None)
-os.environ.pop("GOOGLE_CLIENT_SECRET", None)
-os.environ.pop("GOOGLE_REDIRECT_URI", None)
 
 import pytest
 from fastapi.testclient import TestClient
