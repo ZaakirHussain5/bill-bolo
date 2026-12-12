@@ -537,7 +537,7 @@ def split_discount(text: str) -> tuple[dict, str] | None:
             kind = "percent" if re.fullmatch(_DISCOUNT_PCT, match.group("unit")) else "flat"
             rest = (roman[:start] + " " + roman[match.end():]).strip()
             rest = re.sub(r"\s+", " ", rest)
-            rest = re.sub(r"^(?:aur|and|plus)\b\s*|\s*\b(?:aur|and|plus)$", "", rest).strip()
+            rest = re.sub(r"^(?:aur|and|plus)\b\s*|\s*\b(?:aur|and|plus|with|saath|sath|ke saath|ke sath|along with)$", "", rest).strip()
             meaningful = [word for word in rest.split() if word not in _DISCOUNT_FILLER]
             return {"kind": kind, "value": amount}, (rest if meaningful else "")
     return None

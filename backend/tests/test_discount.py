@@ -118,3 +118,11 @@ def test_voice_discount_phrases(client):
 
     sale = client.post("/api/bill/utterance", json={"text": "ek kilo chini"})
     assert sale.json()["parsed"]["action"] == "add"
+
+
+def test_with_before_a_discount_is_not_an_item(client):
+    res = client.post("/api/bill/utterance", json={"text": "add 3 amul milk and 2 kg atta with 5 percent off"}).json()
+    names = [line["name"] for line in res["bill"]["lines"]]
+    assert not any("with" in name.lower() for name in names), names
+    assert res["bill"]["discount_kind"] == "percent" and res["bill"]["discount_value"] == "5"
+    assert res["bill"]["cgst_total"] == res["bill"]["sgst_total"]
