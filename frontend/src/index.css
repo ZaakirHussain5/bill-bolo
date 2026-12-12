@@ -121,6 +121,12 @@ html[lang="hi"] [class*="tracking-"] {
 }
 .bb-line-flash { animation: bb-line-flash 1.15s ease-out; }
 
+@keyframes bb-hl {
+  0% { background-color: rgba(242, 164, 58, 0.5); }
+  100% { background-color: rgba(242, 164, 58, 0.16); }
+}
+.bb-hl { animation: bb-hl 1.1s ease-out both; background-color: rgba(242, 164, 58, 0.16); }
+
 @keyframes bb-pop {
   from { opacity: 0.45; }
   to { opacity: 1; }

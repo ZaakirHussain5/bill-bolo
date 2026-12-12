@@ -51,9 +51,13 @@ MONEY_COLUMNS = {
     "cgst",
     "sgst",
     "igst",
+    "gst",
     "discount",
     "round_off",
     "price",
+    "current_pay",
+    "previous_pay",
+    "total",
 }
 STOP_ALIASES = {
     "sale",
@@ -107,8 +111,30 @@ SCHEMA = {
         "chart": {"type": "string", "enum": ["bar", "none"]},
         "label_column": {"type": "string"},
         "value_column": {"type": "string"},
+        "highlights": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "kind": {"type": "string", "enum": ["explanation", "recommendation", "suggestion"]},
+                    "text": {"type": "string"},
+                    "question": {"type": "string"},
+                },
+                "required": ["kind", "text", "question"],
+            },
+        },
     },
-    "required": ["answerable", "sql", "reason", "headline", "chart", "label_column", "value_column"],
+    "required": [
+        "answerable",
+        "sql",
+        "reason",
+        "headline",
+        "chart",
+        "label_column",
+        "value_column",
+        "highlights",
+    ],
 }
 
 
@@ -337,11 +363,13 @@ def ask(db: Session, question: str, preset: str = "last_month") -> dict:
     span = range_from_question(question, today) or range_from_preset(preset, today)
     intent = match_intent(question, frame.items)
     if intent == "stock":
-        return _refused(frame, span, "stock_not_tracked", _stock_speech(lang), "")
+        speech = _stock_speech(lang)
+        return _refused(frame, span, "stock_not_tracked", speech, "", _fail_steps("fast", speech, 0))
     if intent is not None:
         return _fast(db, frame, intent, span, question, lang)
     if not env("OPENAI_API_KEY"):
-        return _refused(frame, span, "no_model", _no_model_speech(lang), "")
+        speech = _no_model_speech(lang)
+        return _refused(frame, span, "no_model", speech, "", _fail_steps("none", speech, 0))
     return _model(db, frame, question, span, lang)
 
 
@@ -365,6 +393,8 @@ def match_intent(question: str, items: list[ItemFact]) -> str | None:
         return "by_day"
     if find_item(text, items) is not None and _has(text, ("kitna", "कितना", "how much", "how many", "bika", "बिका", "sales of", "sale of")):
         return "item"
+    if _has(text, ("gst", "cgst", "sgst", "igst", "टैक्स")) or text == "tax":
+        return "gst"
     if _has(text, ("sale", "sales", "बिक्री", "revenue", "kitna bika", "कितना बिका", "dikhao", "दिखाओ", "show me")):
         return "summary"
     return None
@@ -469,6 +499,7 @@ def _cap_limit(tree: exp.Select) -> exp.Expression:
 def _fast(db: Session, frame: Frame, intent: str, span: tuple[date, date], question: str, lang: str) -> dict:
     sql, label_col, value_col = _fast_sql(intent, span, question, frame)
     rows = _run(db, frame, sql)
+    day_rows: list[dict] = []
     if intent == "summary" or intent == "average":
         speech, headline = _summary_words(rows, span, lang, average=intent == "average")
         day_sql, _, _ = _fast_sql("by_day", span, question, frame)
@@ -483,35 +514,68 @@ def _fast(db: Session, frame: Frame, intent: str, span: tuple[date, date], quest
         table = _table(rows, ("sale_date", "bills", "payable"))
         used = rows
         shown_sql = sql
+    elif intent == "gst":
+        speech, headline = _gst_words(rows, span, lang)
+        chart = None
+        table = _table(rows, ("taxable", "cgst", "sgst", "igst", "gst"))
+        used = rows
+        shown_sql = sql
     else:
         speech, headline = _ranked_words(intent, rows, span, lang)
         chart = _chart(rows, label_col, value_col)
         table = _table(rows, _columns_for(intent, rows))
         used = rows
         shown_sql = sql
-    if not _numbers_ok(speech, used, question, span) or not _numbers_ok(headline, used, question, span):
+    extra = _fast_metric_rows(db, frame, intent, span)
+    checked_rows = used + extra
+    if not _numbers_ok(speech, checked_rows, question, span) or not _numbers_ok(headline, checked_rows, question, span):
         speech = _safe_speech(lang)
         headline = speech
-    return _ok(frame, span, "fast", speech, headline, table, chart, shown_sql, len(used))
+    highlights = _keep_highlights(_fast_highlights(intent, rows, extra, span, lang), checked_rows, question, span)
+    views = {
+        "by_day": ["shop_bills"],
+        "gst": ["shop_bills", "shop_lines"],
+        "repeat": ["shop_bills"],
+        "best": ["shop_bills"],
+    }.get(intent, ["shop_bills", "shop_lines"])
+    tab = _tab_for(intent)
+    row_count = len(day_rows) if intent in {"summary", "average"} else len(rows)
+    return _ok(
+        frame,
+        span,
+        "fast",
+        speech,
+        headline,
+        table,
+        chart,
+        shown_sql,
+        row_count,
+        _steps("fast", views, row_count, tab, len(highlights)),
+        _focus(intent, question, rows),
+        highlights,
+    )
 
 
 def _model(db: Session, frame: Frame, question: str, span: tuple[date, date], lang: str) -> dict:
     dialect = _dialect(db)
     error = ""
+    retries = 0
     for _attempt in range(2):
         try:
             plan = _complete(question, dialect, error, lang)
         except Exception:
-            return _refused(frame, span, "model_failed", _safe_speech(lang), "")
+            speech = _safe_speech(lang)
+            return _refused(frame, span, "model_failed", speech, "", _fail_steps("model", speech, retries))
         if not plan.get("answerable"):
             reason = str(plan.get("reason") or "").strip() or _safe_speech(lang)
             if not _numbers_ok(reason, [], question, span):
                 reason = _safe_speech(lang)
-            return _refused(frame, span, "not_in_the_bills", reason, "")
+            return _refused(frame, span, "not_in_the_bills", reason, "", _fail_steps("model", reason, retries))
         try:
             sql = validate_select(str(plan.get("sql") or ""), dialect)
             rows = _run(db, frame, sql)
         except Exception as exc:
+            retries += 1
             error = str(exc)[:400]
             continue
         headline = str(plan.get("headline") or "").strip()
@@ -521,8 +585,25 @@ def _model(db: Session, frame: Frame, question: str, span: tuple[date, date], la
         if plan.get("chart") == "bar":
             chart = _chart(rows, str(plan.get("label_column") or ""), str(plan.get("value_column") or ""))
         table = _table(rows, tuple(rows[0].keys()) if rows else ())
-        return _ok(frame, span, "sql", headline, headline, table, chart, sql, len(rows))
-    return _refused(frame, span, "not_safe", _safe_speech(lang), "")
+        highlights = _model_highlights(plan, rows, question, span)
+        views = _views_in(sql)
+        tab = _tab_for_sql(sql, question)
+        return _ok(
+            frame,
+            span,
+            "sql",
+            headline,
+            headline,
+            table,
+            chart,
+            sql,
+            len(rows),
+            _steps("model", views, len(rows), tab, len(highlights), retries=retries),
+            _focus_open(question, tab, rows),
+            highlights,
+        )
+    speech = _safe_speech(lang)
+    return _refused(frame, span, "not_safe", speech, "", _fail_steps("model", speech, retries))
 
 
 def _fast_sql(intent: str, span: tuple[date, date], question: str, frame: Frame) -> tuple[str, str, str]:
@@ -543,6 +624,14 @@ def _fast_sql(intent: str, span: tuple[date, date], question: str, frame: Frame)
             f"FROM shop_bills WHERE {where} GROUP BY sale_date ORDER BY sale_date"
         )
         return sql, "sale_date", "payable"
+    if intent == "gst":
+        sql = (
+            "SELECT COALESCE(SUM(taxable), 0) AS taxable, COALESCE(SUM(cgst), 0) AS cgst, "
+            "COALESCE(SUM(sgst), 0) AS sgst, COALESCE(SUM(igst), 0) AS igst, "
+            "COALESCE(SUM(cgst), 0) + COALESCE(SUM(sgst), 0) + COALESCE(SUM(igst), 0) AS gst, "
+            f"COALESCE(SUM(payable), 0) AS payable FROM shop_bills WHERE {where}"
+        )
+        return sql, "gst", "gst"
     if intent in {"most", "least"}:
         direction = "DESC" if intent == "most" else "ASC"
         sql = (
@@ -1077,7 +1166,367 @@ def _header(column: str) -> str:
     }.get(column, column)
 
 
-def _ok(frame, span, path, speech, headline, table, chart, sql, row_count) -> dict:
+def _gst_words(rows: list[dict], span: tuple[date, date], lang: str) -> tuple[str, str]:
+    if not rows:
+        line = _empty_speech(span, lang)
+        return line, line
+    amount = speech_amount(int(rows[0].get("gst") or 0))
+    if lang == "hi":
+        spoken = f"जीएसटी {amount} रुपये है, कीमत के अंदर।"
+    elif lang == "hinglish":
+        spoken = f"GST {amount} rupees hai, price ke andar."
+    else:
+        spoken = f"GST was {amount} rupees, already inside the prices."
+    headline = spoken.replace(amount, rupee_from_paise(int(rows[0].get("gst") or 0))).replace(" rupees", "").replace(" रुपये", "")
+    return spoken, headline
+
+
+def _tab_for(intent: str) -> str | None:
+    return {
+        "summary": "sales",
+        "average": "sales",
+        "by_day": "sales",
+        "most": "items",
+        "least": "items",
+        "item": "items",
+        "repeat": "customers",
+        "best": "customers",
+        "gst": "gst",
+    }.get(intent)
+
+
+def _tab_for_sql(sql: str, question: str) -> str | None:
+    intent = match_intent(question, [])
+    if intent:
+        return _tab_for(intent)
+    low = sql.lower()
+    if "gst_rate" in low or " cgst" in low or "cgst" in low and "shop_lines" in low:
+        return "gst"
+    if "customer_name" in low:
+        return "customers"
+    if "shop_lines" in low:
+        return "items"
+    if "shop_bills" in low:
+        return "sales"
+    return None
+
+
+def _chip(question: str) -> str | None:
+    today = today_ist()
+    named = range_from_question(question, today)
+    if named is None:
+        return None
+    for preset in ("today", "week", "last_month"):
+        if named == range_from_preset(preset, today):
+            return preset
+    return None
+
+
+def _focus(intent: str, question: str, rows: list[dict]) -> dict:
+    highlight: list[str] = []
+    if intent in {"most", "least", "item"} and rows and rows[0].get("name"):
+        highlight = [str(rows[0]["name"])]
+    elif intent in {"repeat", "best"}:
+        highlight = [str(row["customer_name"]) for row in rows if row.get("customer_name")]
+    elif rows and rows[0].get("payable") is not None and intent in {"summary", "average", "by_day", "gst"}:
+        highlight = [rupee_from_paise(int(rows[0]["payable"] if intent != "gst" else rows[0].get("gst") or 0))]
+    return {"tab": _tab_for(intent), "preset": _chip(question), "highlight": highlight}
+
+
+def _focus_open(question: str, tab: str | None, rows: list[dict]) -> dict:
+    highlight: list[str] = []
+    if rows:
+        row = rows[0]
+        if row.get("name"):
+            highlight = [str(row["name"])]
+        elif row.get("customer_name"):
+            highlight = [str(row["customer_name"])]
+        elif row.get("payable") is not None:
+            highlight = [rupee_from_paise(int(row["payable"]))]
+    return {"tab": tab, "preset": _chip(question), "highlight": highlight}
+
+
+def _views_in(sql: str) -> list[str]:
+    low = (sql or "").lower()
+    return [name for name in ("shop_bills", "shop_lines", "shop_items") if name in low]
+
+
+def _steps(path: str, views: list[str], row_count: int, tab: str | None, highlight_count: int, retries: int = 0) -> list[dict]:
+    return [
+        {"id": "understand", "status": "done"},
+        {"id": "route", "status": "done", "path": path},
+        {"id": "check", "status": "retried" if retries else "done", "retries": retries},
+        {"id": "pull", "status": "done", "views": views, "rows": row_count},
+        {"id": "highlights", "status": "done", "count": highlight_count},
+        {"id": "show", "status": "done", "tab": tab},
+    ]
+
+
+def _fail_steps(path: str, message: str, retries: int) -> list[dict]:
+    steps = [
+        {"id": "understand", "status": "done"},
+        {"id": "route", "status": "done", "path": path},
+    ]
+    if path == "model":
+        steps.append({"id": "check", "status": "retried" if retries else "failed", "retries": retries})
+    steps.append({"id": "failed", "status": "failed", "message": message})
+    return steps
+
+
+def _keep_highlights(highlights: list[dict], rows: list[dict], question: str, span: tuple[date, date]) -> list[dict]:
+    kept = []
+    for item in highlights:
+        blob = f"{item.get('text') or ''} {item.get('question') or ''}"
+        if _numbers_ok(blob, rows, question, span):
+            kept.append({"kind": item["kind"], "text": item["text"], "question": item.get("question") or ""})
+        if len(kept) == 3:
+            break
+    return kept
+
+
+def _model_highlights(plan: dict, rows: list[dict], question: str, span: tuple[date, date]) -> list[dict]:
+    raw = plan.get("highlights") or []
+    if not isinstance(raw, list):
+        return []
+    proposed = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        if kind not in {"explanation", "recommendation", "suggestion"}:
+            continue
+        text = str(item.get("text") or "").strip()
+        follow = str(item.get("question") or "").strip()
+        if text:
+            proposed.append({"kind": kind, "text": text, "question": follow})
+    return _keep_highlights(proposed, rows, question, span)
+
+
+def _fast_metric_rows(db: Session, frame: Frame, intent: str, span: tuple[date, date]) -> list[dict]:
+    extra: list[dict] = []
+    share = _share_row(db, frame, span) if intent in {"summary", "average", "most", "least", "item", "by_day"} else None
+    if share:
+        extra.append(share)
+    change = _change_row(db, frame, span) if intent in {"summary", "average", "by_day"} else None
+    if change:
+        extra.append(change)
+    rate = _top_rate_row(db, frame, span) if intent == "gst" else None
+    if rate:
+        extra.append(rate)
+    return extra
+
+
+def _where(span: tuple[date, date]) -> str:
+    return f"sale_date >= {_q(span[0].isoformat())} AND sale_date <= {_q(span[1].isoformat())}"
+
+
+def _share_row(db: Session, frame: Frame, span: tuple[date, date]) -> dict | None:
+    where = _where(span)
+    sql = (
+        "SELECT name, COALESCE(SUM(amount), 0) AS amount, "
+        f"(SELECT COALESCE(SUM(payable), 0) FROM shop_bills WHERE {where}) AS total, "
+        "CASE WHEN (SELECT COALESCE(SUM(payable), 0) FROM shop_bills WHERE "
+        f"{where}) = 0 THEN 0 ELSE COALESCE(SUM(amount), 0) * 100 / "
+        f"(SELECT COALESCE(SUM(payable), 0) FROM shop_bills WHERE {where}) END AS share "
+        f"FROM shop_lines WHERE {where} GROUP BY name "
+        "HAVING COALESCE(SUM(amount), 0) > 0 ORDER BY amount DESC LIMIT 1"
+    )
+    found = _run(db, frame, sql)
+    return found[0] if found else None
+
+
+def _change_row(db: Session, frame: Frame, span: tuple[date, date]) -> dict | None:
+    start, end = span
+    if start.day != 1 or end != _month_end(start):
+        return None
+    prev_end = start - timedelta(days=1)
+    prev_start = prev_end.replace(day=1)
+    sql = (
+        "SELECT current_pay, previous_pay, "
+        "CASE WHEN previous_pay = 0 THEN 0 ELSE (current_pay - previous_pay) * 100 / previous_pay END AS change_pct "
+        "FROM (SELECT "
+        f"(SELECT COALESCE(SUM(payable), 0) FROM shop_bills WHERE {_where(span)}) AS current_pay, "
+        f"(SELECT COALESCE(SUM(payable), 0) FROM shop_bills WHERE {_where((prev_start, prev_end))}) AS previous_pay) AS months"
+    )
+    found = _run(db, frame, sql)
+    if not found or int(found[0].get("previous_pay") or 0) == 0:
+        return None
+    return found[0]
+
+
+def _top_rate_row(db: Session, frame: Frame, span: tuple[date, date]) -> dict | None:
+    where = _where(span)
+    sql = (
+        "SELECT gst_rate, COALESCE(SUM(cgst), 0) + COALESCE(SUM(sgst), 0) + COALESCE(SUM(igst), 0) AS tax "
+        f"FROM shop_lines WHERE {where} GROUP BY gst_rate ORDER BY tax DESC LIMIT 1"
+    )
+    found = _run(db, frame, sql)
+    return found[0] if found else None
+
+
+def _fast_highlights(intent: str, rows: list[dict], extra: list[dict], span: tuple[date, date], lang: str) -> list[dict]:
+    label = _span_label(span)
+    share = next((row for row in extra if "share" in row), None)
+    change = next((row for row in extra if "change_pct" in row), None)
+    rate = next((row for row in extra if "gst_rate" in row and "tax" in row), None)
+    highlights: list[dict] = []
+    if intent in {"summary", "average", "by_day"} and share and rows:
+        name = str(share.get("name") or "")
+        pct = int(share.get("share") or 0)
+        highlights.append({
+            "kind": "explanation",
+            "text": _copy(
+                lang,
+                f"{name} was {pct}% of {label} sales.",
+                f"{name} {label} की बिक्री का {pct}% था।",
+                f"{name} {label} ki sale ka {pct}% tha.",
+            ),
+            "question": "",
+        })
+    elif intent in {"most", "least", "item"} and rows:
+        row = rows[0]
+        name = str(row.get("name") or "")
+        amount = rupee_from_paise(int(row.get("amount") or 0))
+        qty = qty_from_milli(int(row.get("qty_milli") or 0), str(row.get("unit") or ""))
+        if share and intent == "most":
+            highlights.append({
+                "kind": "explanation",
+                "text": _copy(
+                    lang,
+                    f"{name} was {int(share.get('share') or 0)}% of {label} sales.",
+                    f"{name} {label} की बिक्री का {int(share.get('share') or 0)}% था।",
+                    f"{name} {label} ki sale ka {int(share.get('share') or 0)}% tha.",
+                ),
+                "question": "",
+            })
+        else:
+            highlights.append({
+                "kind": "explanation",
+                "text": _copy(
+                    lang,
+                    f"{name} sold {qty}, {amount}.",
+                    f"{name} {qty} बिका, {amount}।",
+                    f"{name} {qty} bika, {amount}.",
+                ),
+                "question": "",
+            })
+    elif intent == "gst" and rows:
+        highlights.append({
+            "kind": "explanation",
+            "text": _copy(
+                lang,
+                f"GST in {label} was {rupee_from_paise(int(rows[0].get('gst') or 0))}, already inside the prices.",
+                f"{label} में जीएसटी {rupee_from_paise(int(rows[0].get('gst') or 0))} है, कीमत के अंदर।",
+                f"{label} mein GST {rupee_from_paise(int(rows[0].get('gst') or 0))} hai, price ke andar.",
+            ),
+            "question": "",
+        })
+    elif intent in {"repeat", "best"} and rows:
+        name = str(rows[0]["customer_name"])
+        bills = int(rows[0]["bills"])
+        highlights.append({
+            "kind": "explanation",
+            "text": _copy(
+                lang,
+                f"{name} is on {bills} bills, the most among people who came back.",
+                f"{name} {bills} बिलों पर है, दोबारा आने वालों में सबसे ज्यादा।",
+                f"{name} {bills} bills par hai, jo log laut ke aaye unmein sabse zyada.",
+            ),
+            "question": "",
+        })
+    if intent in {"summary", "average", "by_day"} and change is not None:
+        pct = int(change.get("change_pct") or 0)
+        sign = "+" if pct > 0 else ""
+        highlights.append({
+            "kind": "recommendation",
+            "text": _copy(
+                lang,
+                f"Compared with the previous month: {sign}{pct}%.",
+                f"पिछले महीने से तुलना: {sign}{pct}%।",
+                f"Pichle mahine se compare: {sign}{pct}%.",
+            ),
+            "question": "",
+        })
+    elif intent == "least" and rows:
+        qty = qty_from_milli(int(rows[0].get("qty_milli") or 0), str(rows[0].get("unit") or ""))
+        highlights.append({
+            "kind": "recommendation",
+            "text": _copy(
+                lang,
+                f"Only {qty} sold in {label}. Consider ordering a little less next time.",
+                f"{label} में सिर्फ {qty} बिका। अगली बार थोड़ा कम मंगाना ठीक रहेगा।",
+                f"{label} mein sirf {qty} bika. Agli baar thoda kam mangana theek rahega.",
+            ),
+            "question": "",
+        })
+    elif intent in {"repeat", "best"} and rows:
+        name = str(rows[0]["customer_name"])
+        highlights.append({
+            "kind": "recommendation",
+            "text": _copy(
+                lang,
+                f"{name} already comes back. Worth greeting by name.",
+                f"{name} पहले से लौट कर आता है। नाम लेकर अभिवादन करना अच्छा रहेगा।",
+                f"{name} pehle se laut ke aata hai. Naam lekar hello karna achha rahega.",
+            ),
+            "question": "",
+        })
+    elif intent == "most" and rows:
+        name = str(rows[0]["name"])
+        highlights.append({
+            "kind": "recommendation",
+            "text": _copy(
+                lang,
+                f"{name} led this period. Keep it easy for the shopkeeper to reach.",
+                f"{name} इस अवधि में सबसे आगे रहा। इसे आसानी से हाथ लगने वाली जगह पर रखें।",
+                f"{name} is period mein sabse aage raha. Ise aasani se haath lagti jagah rakhein.",
+            ),
+            "question": "",
+        })
+    elif intent == "gst" and rate is not None:
+        highlights.append({
+            "kind": "recommendation",
+            "text": _copy(
+                lang,
+                f"Most of the tax sat in the {int(rate.get('gst_rate') or 0)}% rate.",
+                f"ज़्यादातर कर {int(rate.get('gst_rate') or 0)}% दर में रहा।",
+                f"Zyadatar tax {int(rate.get('gst_rate') or 0)}% rate mein raha.",
+            ),
+            "question": "",
+        })
+    follow = _follow_up(intent, lang)
+    if follow:
+        highlights.append(follow)
+    return highlights
+
+
+def _follow_up(intent: str, lang: str) -> dict | None:
+    if intent in {"most", "item", "gst"}:
+        question = "Which item sold the least"
+        text = _copy(lang, "Which item sold the least?", "सबसे कम क्या बिका?", "Sabse kam kya bika?")
+    elif intent == "least":
+        question = "Which item sold the most"
+        text = _copy(lang, "Which item sold the most?", "सबसे ज्यादा क्या बिका?", "Sabse zyada kya bika?")
+    elif intent in {"repeat", "best"}:
+        question = "Show sales for last month"
+        text = _copy(lang, "Show sales for last month", "पिछले महीने की बिक्री दिखाओ", "Pichle mahine ki sale dikhao")
+    elif intent in {"summary", "average", "by_day"}:
+        question = "Which item sold the most"
+        text = _copy(lang, "Which item sold the most?", "सबसे ज्यादा क्या बिका?", "Sabse zyada kya bika?")
+    else:
+        return None
+    return {"kind": "suggestion", "text": text, "question": question}
+
+
+def _copy(lang: str, en: str, hi: str, hinglish: str) -> str:
+    if lang == "hi":
+        return hi
+    if lang == "hinglish":
+        return hinglish
+    return en
+
+
+def _ok(frame, span, path, speech, headline, table, chart, sql, row_count, steps, focus, highlights) -> dict:
     return {
         "sample": frame.sample,
         "path": path,
@@ -1090,10 +1539,13 @@ def _ok(frame, span, path, speech, headline, table, chart, sql, row_count) -> di
         "row_count": row_count,
         "refused": None,
         "skipped_unpriced": frame.skipped,
+        "steps": steps,
+        "focus": focus,
+        "highlights": highlights,
     }
 
 
-def _refused(frame, span, code: str, speech: str, sql: str) -> dict:
+def _refused(frame, span, code: str, speech: str, sql: str, steps: list[dict]) -> dict:
     return {
         "sample": frame.sample,
         "path": "refused",
@@ -1106,6 +1558,9 @@ def _refused(frame, span, code: str, speech: str, sql: str) -> dict:
         "row_count": 0,
         "refused": code,
         "skipped_unpriced": frame.skipped,
+        "steps": steps,
+        "focus": {"tab": None, "preset": None, "highlight": []},
+        "highlights": [],
     }
 
 

@@ -209,3 +209,84 @@ def test_demo_questions_use_real_rows(client, monkeypatch):
     assert week["range"]["from"] <= week["range"]["to"]
     today = ask("aaj kitna bika")
     assert today["range"]["from"] == today["range"]["to"]
+
+
+def _step(body, step_id):
+    found = [step for step in body["steps"] if step["id"] == step_id]
+    assert found, body["steps"]
+    return found[0]
+
+
+def test_fast_path_steps_focus_and_highlights(client, monkeypatch):
+    monkeypatch.setenv("DEMO_REPORTS", "1")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    from app.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        seed_sample_shop(db)
+    finally:
+        db.close()
+
+    sales = client.post("/api/reports/ask", json={"question": "Show sales for last month", "preset": "today"}).json()
+    assert _step(sales, "route")["path"] == "fast"
+    assert _step(sales, "check")["status"] == "done"
+    pull = _step(sales, "pull")
+    assert "shop_bills" in pull["views"]
+    assert pull["rows"] > 0
+    assert _step(sales, "highlights")["count"] == len(sales["highlights"])
+    assert _step(sales, "show")["tab"] == "sales"
+    assert sales["focus"]["tab"] == "sales"
+    assert sales["focus"]["preset"] == "last_month"
+    kinds = {item["kind"] for item in sales["highlights"]}
+    assert {"explanation", "suggestion"} <= kinds
+    assert any(item["question"] for item in sales["highlights"] if item["kind"] == "suggestion")
+
+    most = client.post("/api/reports/ask", json={"question": "Which item sold the most", "preset": "last_month"}).json()
+    assert most["focus"]["tab"] == "items"
+    assert most["focus"]["highlight"]
+    assert most["focus"]["highlight"][0] in most["headline"]
+
+    repeat = client.post("/api/reports/ask", json={"question": "Show me top 3 repeat customers", "preset": "last_month"}).json()
+    assert repeat["focus"]["tab"] == "customers"
+    assert len(repeat["focus"]["highlight"]) == 3
+    assert _step(repeat, "pull")["views"] == ["shop_bills"]
+
+
+def test_model_highlights_drop_numbers_that_are_not_in_the_rows(client, monkeypatch):
+    monkeypatch.setenv("DEMO_REPORTS", "1")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+    from app.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        seed_sample_shop(db)
+    finally:
+        db.close()
+
+    def fake(_question, _dialect, _error, _lang):
+        return {
+            "answerable": True,
+            "sql": "SELECT COUNT(*) AS bills, COALESCE(SUM(payable), 0) AS payable FROM shop_bills",
+            "reason": "",
+            "headline": "See the rows",
+            "chart": "none",
+            "label_column": "",
+            "value_column": "",
+            "highlights": [
+                {"kind": "explanation", "text": "A made up total of 999999 rupees", "question": ""},
+                {"kind": "suggestion", "text": "Show sales for this week", "question": "Show sales for this week"},
+            ],
+        }
+
+    monkeypatch.setattr("app.reports._complete", fake)
+    body = client.post(
+        "/api/reports/ask",
+        json={"question": "Which day in November did milk sell the most?", "preset": "last_month"},
+    ).json()
+    assert body["path"] == "sql"
+    assert _step(body, "route")["path"] == "model"
+    texts = [item["text"] for item in body["highlights"]]
+    assert "Show sales for this week" in texts
+    assert all("999999" not in item["text"] for item in body["highlights"])
+    assert _step(body, "highlights")["count"] == len(body["highlights"])

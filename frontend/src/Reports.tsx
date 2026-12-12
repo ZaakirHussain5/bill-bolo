@@ -3,7 +3,7 @@ import { api } from "./api";
 import { useLang, type Lang } from "./i18n";
 import { MicIcon, Waveform } from "./icons";
 import { speak } from "./speech";
-import type { AppConfig, AskAnswer, ReportPayload, ReportPreset } from "./types";
+import type { AppConfig, AskAnswer, AskStep, ReportPayload, ReportPreset } from "./types";
 import { useVoice } from "./voice";
 
 type Tab = "sales" | "customers" | "items" | "gst" | "stock";
@@ -63,6 +63,17 @@ const COPY: Record<
     repeat: string;
     oneOff: string;
     walkKind: string;
+    dismiss: string;
+    stepUnderstand: string;
+    stepFast: string;
+    stepModel: string;
+    stepCheck: string;
+    stepRetry: string;
+    stepPull: string;
+    stepHighlights: string;
+    stepShow: string;
+    stepShowCard: string;
+    stepFailed: string;
   }
 > = {
   en: {
@@ -117,6 +128,17 @@ const COPY: Record<
     repeat: "Repeat",
     oneOff: "One-off",
     walkKind: "No name",
+    dismiss: "Dismiss",
+    stepUnderstand: "Understanding the question",
+    stepFast: "Using the fast path",
+    stepModel: "Writing SQL with the small model",
+    stepCheck: "Checking the query is read-only",
+    stepRetry: "Checking again after a rejected query",
+    stepPull: "Pulling {rows} rows from {views}",
+    stepHighlights: "Finding highlights",
+    stepShow: "Showing on the {tab} tab",
+    stepShowCard: "Showing the answer on the report",
+    stepFailed: "Could not finish",
   },
   hinglish: {
     sample: "Sample data",
@@ -170,6 +192,17 @@ const COPY: Record<
     repeat: "Repeat",
     oneOff: "Ek baar",
     walkKind: "Naam nahi",
+    dismiss: "Hatao",
+    stepUnderstand: "Sawaal samajh rahe hain",
+    stepFast: "Fast path use ho raha hai",
+    stepModel: "Chhota model SQL likh raha hai",
+    stepCheck: "Query sirf padhne layak hai, yeh check ho raha hai",
+    stepRetry: "Pehli query reject hui, dobara check",
+    stepPull: "{views} se {rows} rows la rahe hain",
+    stepHighlights: "Highlights nikaal rahe hain",
+    stepShow: "{tab} tab par dikha rahe hain",
+    stepShowCard: "Jawaab report par dikha rahe hain",
+    stepFailed: "Poora nahi ho paya",
   },
   hi: {
     sample: "नमूना आँकड़े",
@@ -223,19 +256,21 @@ const COPY: Record<
     repeat: "दोहराव",
     oneOff: "एक बार",
     walkKind: "नाम नहीं",
+    dismiss: "हटाएँ",
+    stepUnderstand: "सवाल समझ रहे हैं",
+    stepFast: "तेज़ रास्ता इस्तेमाल हो रहा है",
+    stepModel: "छोटा मॉडल SQL लिख रहा है",
+    stepCheck: "क्वेरी सिर्फ पढ़ने योग्य है, यह जाँच हो रही है",
+    stepRetry: "पहली क्वेरी रद्द हुई, फिर से जाँच",
+    stepPull: "{views} से {rows} पंक्तियाँ ला रहे हैं",
+    stepHighlights: "हाइलाइट निकाल रहे हैं",
+    stepShow: "{tab} टैब पर दिखा रहे हैं",
+    stepShowCard: "जवाब रिपोर्ट पर दिखा रहे हैं",
+    stepFailed: "पूरा नहीं हो पाया",
   },
 };
 
-const PROMPTS = [
-  "Show sales for last month",
-  "Which item sold the most",
-  "Which item sold the least",
-  "Show me top 3 repeat customers",
-  "Aaj kitna bika?",
-  "पिछले महीने की बिक्री दिखाओ",
-];
-
-type Turn = { id: number; question?: string; answer?: AskAnswer };
+type Turn = { id: number; question: string; answer?: AskAnswer; revealed: number };
 
 const ASK_OPEN_KEY = "billbolo.reports.askOpen";
 
@@ -262,9 +297,9 @@ export function Reports() {
   const [tab, setTab] = useState<Tab>("sales");
   const [report, setReport] = useState<ReportPayload | null>(null);
   const [askOpen, setAskOpen] = useState(readAskOpen);
-  const edgeRef = useRef<HTMLButtonElement>(null);
-  const fabRef = useRef<HTMLButtonElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [pinnedId, setPinnedId] = useState<number | null>(null);
   const panelRef = useRef<HTMLElement>(null);
   const [thread, setThread] = useState<Turn[]>([]);
   const [draft, setDraft] = useState("");
@@ -307,8 +342,7 @@ export function Reports() {
         inputRef.current?.focus();
         return;
       }
-      const wide = window.matchMedia("(min-width: 768px)").matches;
-      (wide ? edgeRef : fabRef).current?.focus();
+      toggleRef.current?.focus();
     }, 280);
   }
 
@@ -332,12 +366,15 @@ export function Reports() {
     setOpen(true, false);
     setError("");
     const id = idRef.current++;
-    setThread((prev) => [...prev, { id, question: trimmed }]);
+    setThread((prev) => [...prev, { id, question: trimmed, revealed: 0 }]);
     setDraft("");
     setBusy(true);
     try {
       const answer = await api.askReport(trimmed, presetRef.current);
-      setThread((prev) => prev.map((turn) => (turn.id === id ? { ...turn, answer } : turn)));
+      setThread((prev) => prev.map((turn) => (turn.id === id ? { ...turn, answer, revealed: 0 } : turn)));
+      setPinnedId(id);
+      if (answer.focus?.preset) setPreset(answer.focus.preset);
+      if (answer.focus?.tab) setTab(answer.focus.tab);
       void speak(answer.speech, lang === "en" ? "en-IN" : "hi-IN");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not answer");
@@ -369,6 +406,28 @@ export function Reports() {
     onEmpty: () => setMissed(true),
   });
 
+  useEffect(() => {
+    const waiting = thread.some((turn) => turn.answer && turn.revealed < turn.answer.steps.length);
+    if (!waiting) return;
+    const timer = window.setTimeout(() => {
+      setThread((prev) =>
+        prev.map((turn) => {
+          if (!turn.answer || turn.revealed >= turn.answer.steps.length) return turn;
+          return { ...turn, revealed: turn.revealed + 1 };
+        }),
+      );
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [thread]);
+
+  useEffect(() => {
+    const pinned = thread.find((turn) => turn.id === pinnedId);
+    const name = pinned?.answer?.focus.highlight[0];
+    if (!name) return;
+    const node = document.querySelector(`[data-highlight-row="${CSS.escape(name)}"]`);
+    node?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [pinnedId, report, tab, thread]);
+
   const labels: Record<Tab, string> = {
     sales: t.sales,
     customers: t.customers,
@@ -377,6 +436,8 @@ export function Reports() {
     stock: t.stock,
   };
   const maxBar = Math.max(1, ...(report?.sales.buckets.map((row) => row.paise) ?? [1]));
+  const pinned = thread.find((turn) => turn.id === pinnedId && turn.answer) ?? null;
+  const highlight = pinned?.answer?.focus.highlight ?? [];
 
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto px-4 pb-28 md:px-6" data-testid="reports-page">
@@ -410,34 +471,59 @@ export function Reports() {
 
       {error ? <p className="mt-3 rounded-2xl bg-[#F8E6E3] px-3 py-2 text-[14px] text-[#8C2F28]">{error}</p> : null}
 
-      <div className="mt-3 flex gap-2 overflow-x-auto" role="tablist">
-        {TABS.map((id) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            data-testid={`report-${id}`}
-            onClick={() => setTab(id)}
-            className={`h-9 shrink-0 rounded-full px-3 text-[14px] font-semibold ${tab === id ? "bg-white text-ink shadow-paper" : "text-ink-soft"}`}
-          >
-            {labels[id]}
-          </button>
-        ))}
+      <div className="mt-3 flex items-center gap-2">
+        <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto" role="tablist">
+          {TABS.map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              data-testid={`report-${id}`}
+              onClick={() => setTab(id)}
+              className={`h-9 shrink-0 rounded-full px-3 text-[14px] font-semibold ${tab === id ? "bg-white text-ink shadow-paper" : "text-ink-soft"}`}
+            >
+              {labels[id]}
+            </button>
+          ))}
+        </div>
+        <button
+          ref={toggleRef}
+          type="button"
+          data-testid="ask-toggle"
+          title={t.ask}
+          aria-label={t.ask}
+          aria-expanded={askOpen}
+          aria-controls="ask-panel"
+          onClick={() => setOpen(!askOpen)}
+          className={`grid h-9 w-9 shrink-0 place-items-center rounded-full ${askOpen ? "bg-white text-ink shadow-paper" : "text-ink-soft hover:bg-white"}`}
+        >
+          <MicIcon className="h-4 w-4" />
+        </button>
       </div>
 
       <div className="mt-3 flex min-h-0 flex-1 items-start gap-3">
         <div className="min-w-0 flex-1" data-testid={`panel-${tab}`}>
+          {pinned ? (
+            <AnswerCard
+              answer={pinned.answer!}
+              spokenLabel={t.spoken}
+              howLabel={t.how}
+              dismissLabel={t.dismiss}
+              onDismiss={() => setPinnedId(null)}
+              onSuggest={(question) => void submit(question)}
+            />
+          ) : null}
           {!report ? (
             <p className="px-2 py-8 text-ink-soft">{t.working}</p>
           ) : tab === "sales" ? (
-            <SalesPanel report={report} maxBar={maxBar} t={t} />
+            <SalesPanel report={report} maxBar={maxBar} t={t} highlight={highlight} />
           ) : tab === "customers" ? (
-            <CustomersPanel report={report} t={t} />
+            <CustomersPanel report={report} t={t} highlight={highlight} />
           ) : tab === "items" ? (
-            <ItemsPanel report={report} t={t} />
+            <ItemsPanel report={report} t={t} highlight={highlight} />
           ) : tab === "gst" ? (
-            <GstPanel report={report} t={t} />
+            <GstPanel report={report} t={t} highlight={highlight} />
           ) : (
             <article className="mx-auto mt-6 max-w-md rounded-[28px] bg-white px-6 py-10 text-center shadow-paper">
               <p className="text-[12px] font-bold uppercase tracking-[0.14em] text-marigold">{t.stock}</p>
@@ -447,37 +533,13 @@ export function Reports() {
           )}
         </div>
 
-        <button
-          ref={edgeRef}
-          type="button"
-          data-testid="ask-expand"
-          aria-expanded={false}
-          aria-controls="ask-panel"
-          onClick={() => setOpen(true)}
-          className={askOpen ? "hidden" : "sticky top-3 hidden h-fit shrink-0 flex-col items-center gap-2 rounded-full bg-marigold px-3 py-4 text-[13px] font-bold text-white shadow-mic md:flex"}
-        >
-          <MicIcon className="h-5 w-5" />
-          <span className="[writing-mode:vertical-rl]">{t.ask}</span>
-        </button>
-        <button
-          ref={fabRef}
-          type="button"
-          data-testid="ask-expand"
-          aria-expanded={false}
-          aria-controls="ask-panel"
-          onClick={() => setOpen(true)}
-          className={askOpen ? "hidden" : "fixed bottom-[88px] right-4 z-40 flex h-14 items-center gap-2 rounded-full bg-marigold px-4 text-[15px] font-bold text-white shadow-mic md:hidden"}
-        >
-          <MicIcon className="h-5 w-5" />
-          {t.ask}
-        </button>
         <aside
           ref={panelRef}
           id="ask-panel"
           data-testid="ask-panel"
           aria-labelledby="ask-title"
           aria-hidden={!askOpen}
-          className={`motion-reduce:transition-none max-md:fixed max-md:inset-x-3 max-md:bottom-[84px] max-md:top-[8.75rem] max-md:z-40 max-md:overflow-y-auto max-md:rounded-[28px] max-md:bg-[#f4efe6] max-md:p-3 max-md:shadow-paper max-md:transition-transform max-md:duration-300 max-md:ease-out md:sticky md:top-3 md:max-h-[calc(100dvh-8.5rem)] md:shrink-0 md:overflow-x-hidden md:overflow-y-auto md:transition-[width] md:duration-300 md:ease-out ${askOpen ? "max-md:translate-y-0 md:w-[400px]" : "pointer-events-none max-md:translate-y-[120%] md:w-0"}`}
+          className={`motion-reduce:transition-none max-md:fixed max-md:inset-x-3 max-md:bottom-[84px] max-md:top-auto max-md:z-40 max-md:max-h-[46dvh] max-md:overflow-y-auto max-md:rounded-[28px] max-md:bg-[#f4efe6] max-md:p-3 max-md:shadow-paper max-md:transition-transform max-md:duration-300 max-md:ease-out md:sticky md:top-3 md:max-h-[calc(100dvh-8.5rem)] md:shrink-0 md:overflow-x-hidden md:overflow-y-auto md:transition-[width] md:duration-300 md:ease-out ${askOpen ? "max-md:translate-y-0 md:w-[400px]" : "pointer-events-none max-md:translate-y-[120%] md:w-0"}`}
         >
           <div className="flex min-w-0 flex-col gap-3 md:w-[400px] md:pr-1">
             <div className="flex items-start justify-between gap-2">
@@ -499,27 +561,16 @@ export function Reports() {
             <div className="flex flex-col gap-3">
               {thread.map((turn) => (
                 <div key={turn.id} className="flex flex-col gap-2">
-                  {turn.question ? (
-                    <div className="max-w-[92%] self-end rounded-[18px] rounded-br-md bg-ink px-3.5 py-2.5 text-[15px] font-medium text-cream" data-testid="ask-bubble">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-cream/70">{t.you}</p>
-                      {turn.question}
-                    </div>
+                  <div className="max-w-[92%] self-end rounded-[18px] rounded-br-md bg-ink px-3.5 py-2.5 text-[15px] font-medium text-cream" data-testid="ask-bubble">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-cream/70">{t.you}</p>
+                    {turn.question}
+                  </div>
+                  {turn.answer ? (
+                    <ProgressTrail turn={turn} t={t} labels={labels} />
+                  ) : busy ? (
+                    <p className="text-[13px] text-ink-soft">{t.working}</p>
                   ) : null}
-                  {turn.answer ? <AnswerCard answer={turn.answer} spokenLabel={t.spoken} howLabel={t.how} /> : null}
                 </div>
-              ))}
-              {busy ? <p className="text-[13px] text-ink-soft">{t.working}</p> : null}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  className="rounded-full bg-white px-2.5 py-1.5 text-left text-[12px] font-semibold shadow-paper"
-                  onClick={() => void submit(prompt)}
-                >
-                  {prompt}
-                </button>
               ))}
             </div>
             {voice.active ? (
@@ -567,15 +618,17 @@ function SalesPanel({
   report,
   maxBar,
   t,
+  highlight,
 }: {
   report: ReportPayload;
   maxBar: number;
   t: (typeof COPY)["en"];
+  highlight: string[];
 }) {
   return (
     <div>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-        <Kpi k={t.sales} n={report.sales.payable} s={t.paid} />
+        <Kpi k={t.sales} n={report.sales.payable} s={t.paid} flash={highlight.includes(report.sales.payable)} />
         <Kpi k={t.bills} n={String(report.sales.bills)} s={report.label} />
         <Kpi k={t.average} n={report.sales.average} s={t.average} />
         <Kpi k={t.gst} n={report.sales.gst} s={t.inside} />
@@ -619,7 +672,7 @@ function SalesPanel({
   );
 }
 
-function CustomersPanel({ report, t }: { report: ReportPayload; t: (typeof COPY)["en"] }) {
+function CustomersPanel({ report, t, highlight }: { report: ReportPayload; t: (typeof COPY)["en"]; highlight: string[] }) {
   return (
     <div>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
@@ -639,7 +692,7 @@ function CustomersPanel({ report, t }: { report: ReportPayload; t: (typeof COPY)
           </thead>
           <tbody>
             {report.customers.rows.map((row) => (
-              <tr key={`${row.kind}-${row.name}`} className="border-t border-ink/10">
+              <tr key={`${row.kind}-${row.name}`} data-highlight-row={row.name} className={`border-t border-ink/10 ${highlight.includes(row.name) ? "bb-hl" : ""}`}>
                 <td className="py-2">
                   {row.name}
                   <span className={`ml-2 inline-flex h-5 items-center rounded-full px-2 text-[11px] font-bold ${row.kind === "repeat" ? "bg-[#E3F5EA] text-[#17663A]" : row.kind === "walk" ? "bg-[#FFF4E2] text-[#8A5A12]" : "bg-[#F6F1E8] text-ink-soft"}`}>
@@ -657,8 +710,12 @@ function CustomersPanel({ report, t }: { report: ReportPayload; t: (typeof COPY)
   );
 }
 
-function ItemsPanel({ report, t }: { report: ReportPayload; t: (typeof COPY)["en"] }) {
-  const max = Math.max(1, ...report.items.rows.map((row) => row.paise));
+function ItemsPanel({ report, t, highlight }: { report: ReportPayload; t: (typeof COPY)["en"]; highlight: string[] }) {
+  const rows = [...report.items.rows];
+  if (report.items.bottom && highlight.includes(report.items.bottom.name) && !rows.some((row) => row.name === report.items.bottom?.name)) {
+    rows.push(report.items.bottom);
+  }
+  const max = Math.max(1, ...rows.map((row) => row.paise));
   return (
     <div>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
@@ -670,8 +727,8 @@ function ItemsPanel({ report, t }: { report: ReportPayload; t: (typeof COPY)["en
       <article className="mt-3 rounded-[22px] bg-white p-4 shadow-paper">
         <table className="w-full text-[14px]">
           <tbody>
-            {report.items.rows.map((row) => (
-              <tr key={row.name} className="border-t border-ink/10">
+            {rows.map((row) => (
+              <tr key={row.name} data-highlight-row={row.name} className={`border-t border-ink/10 ${highlight.includes(row.name) ? "bb-hl" : ""}`}>
                 <td className="py-2">
                   {row.name}
                   <span className="mt-1 block h-2 rounded-full bg-[#F6E2C2]">
@@ -689,14 +746,14 @@ function ItemsPanel({ report, t }: { report: ReportPayload; t: (typeof COPY)["en
   );
 }
 
-function GstPanel({ report, t }: { report: ReportPayload; t: (typeof COPY)["en"] }) {
+function GstPanel({ report, t, highlight }: { report: ReportPayload; t: (typeof COPY)["en"]; highlight: string[] }) {
   return (
     <div>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-        <Kpi k={t.taxable} n={report.gst.taxable} s={t.taxable} />
-        <Kpi k="CGST" n={report.gst.cgst} s={t.local} />
-        <Kpi k="SGST" n={report.gst.sgst} s={t.local} />
-        <Kpi k="IGST" n={report.gst.igst} s={t.noIgst} />
+        <Kpi k={t.taxable} n={report.gst.taxable} s={t.taxable} flash={highlight.includes(report.gst.taxable)} />
+        <Kpi k="CGST" n={report.gst.cgst} s={t.local} flash={highlight.includes(report.gst.cgst)} />
+        <Kpi k="SGST" n={report.gst.sgst} s={t.local} flash={highlight.includes(report.gst.sgst)} />
+        <Kpi k="IGST" n={report.gst.igst} s={t.noIgst} flash={highlight.includes(report.gst.igst)} />
       </div>
       <div className="mt-3 hidden overflow-x-auto rounded-[22px] bg-white p-4 shadow-paper md:block">
         <table className="w-full text-[14px]">
@@ -738,9 +795,9 @@ function GstPanel({ report, t }: { report: ReportPayload; t: (typeof COPY)["en"]
   );
 }
 
-function Kpi({ k, n, s }: { k: string; n: string; s: string }) {
+function Kpi({ k, n, s, flash = false }: { k: string; n: string; s: string; flash?: boolean }) {
   return (
-    <article className="rounded-[22px] bg-white p-3.5 shadow-paper">
+    <article data-highlight-row={flash ? n : undefined} className={`rounded-[22px] bg-white p-3.5 shadow-paper ${flash ? "bb-hl" : ""}`}>
       <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-ink-soft">{k}</p>
       <p className="mt-1 truncate text-[22px] font-semibold tracking-tight tabular md:text-[26px]">{n}</p>
       {s ? <p className="mt-1 truncate text-[12px] text-ink-soft">{s}</p> : null}
@@ -748,11 +805,30 @@ function Kpi({ k, n, s }: { k: string; n: string; s: string }) {
   );
 }
 
-function AnswerCard({ answer, spokenLabel, howLabel }: { answer: AskAnswer; spokenLabel: string; howLabel: string }) {
+function AnswerCard({
+  answer,
+  spokenLabel,
+  howLabel,
+  dismissLabel,
+  onDismiss,
+  onSuggest,
+}: {
+  answer: AskAnswer;
+  spokenLabel: string;
+  howLabel: string;
+  dismissLabel: string;
+  onDismiss: () => void;
+  onSuggest: (question: string) => void;
+}) {
   const max = Math.max(1, ...(answer.chart?.points.map((point) => point.value) ?? [1]));
   return (
-    <article className="rounded-[22px] bg-white p-4 shadow-paper" data-testid="ask-answer">
-      <h3 className="text-[16px] font-semibold leading-snug">{answer.headline}</h3>
+    <article id="report-answer" className="mb-3 rounded-[22px] bg-white p-4 shadow-paper" data-testid="report-answer">
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="text-[16px] font-semibold leading-snug">{answer.headline}</h3>
+        <button type="button" data-testid="answer-dismiss" onClick={onDismiss} className="h-9 shrink-0 rounded-full px-3 text-[13px] font-semibold text-ink-soft">
+          {dismissLabel}
+        </button>
+      </div>
       <div className="mt-2 flex items-start gap-2 rounded-2xl bg-[#FFF7EA] px-2.5 py-2 text-[13px] leading-snug">
         <Waveform />
         <span>
@@ -773,7 +849,7 @@ function AnswerCard({ answer, spokenLabel, howLabel }: { answer: AskAnswer; spok
           ))}
         </div>
       ) : null}
-      {answer.table.rows.length > 0 ? (
+      {!answer.chart && answer.table.rows.length > 0 ? (
         <table className="mt-3 w-full text-[13px]">
           <thead>
             <tr className="text-left text-[10px] uppercase tracking-[0.12em] text-ink-soft">
@@ -807,6 +883,104 @@ function AnswerCard({ answer, spokenLabel, howLabel }: { answer: AskAnswer; spok
           </p>
         </details>
       ) : null}
+      {answer.highlights.length > 0 ? (
+        <div className="mt-3 grid gap-2" data-testid="answer-highlights">
+          {answer.highlights.map((item) =>
+            item.kind === "suggestion" && item.question ? (
+              <button
+                key={item.text}
+                type="button"
+                onClick={() => onSuggest(item.question)}
+                className="flex items-start gap-2 rounded-2xl bg-[#E7F8EE] px-3 py-2 text-left text-[13px] leading-snug text-[#17663A]"
+              >
+                <HighlightIcon kind={item.kind} />
+                <span>{item.text}</span>
+              </button>
+            ) : (
+              <p
+                key={item.text}
+                className={`flex items-start gap-2 rounded-2xl px-3 py-2 text-[13px] leading-snug ${item.kind === "recommendation" ? "bg-[#FFF7EA] text-[#8A5A12]" : "bg-[#EBF0FA] text-[#2C4482]"}`}
+              >
+                <HighlightIcon kind={item.kind} />
+                <span>{item.text}</span>
+              </p>
+            ),
+          )}
+        </div>
+      ) : null}
     </article>
   );
+}
+
+function HighlightIcon({ kind }: { kind: string }) {
+  const path =
+    kind === "recommendation"
+      ? "M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3z"
+      : kind === "suggestion"
+        ? "M5 12h12M13 6l6 6-6 6"
+        : "M12 8v5M12 16h.01M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z";
+  return (
+    <svg viewBox="0 0 24 24" className="mt-0.5 h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+      <path d={path} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function ProgressTrail({
+  turn,
+  t,
+  labels,
+}: {
+  turn: Turn;
+  t: (typeof COPY)["en"];
+  labels: Record<Tab, string>;
+}) {
+  const steps = turn.answer?.steps ?? [];
+  return (
+    <ol className="grid gap-1.5" data-testid="ask-progress">
+      {steps.map((step, index) => {
+        const state = index < turn.revealed ? (step.status === "failed" ? "failed" : "done") : index === turn.revealed ? "active" : "wait";
+        if (state === "wait") return null;
+        const show = step.id === "show";
+        return (
+          <li key={`${step.id}-${index}`}>
+            {show && state === "done" ? (
+              <button type="button" onClick={() => document.getElementById("report-answer")?.scrollIntoView({ behavior: "smooth", block: "start" })} className="flex w-full items-start gap-2 text-left text-[13px]" data-testid="ask-step" data-status={state}>
+                <StepMark state={state} />
+                <span>{stepText(step, t, labels)}</span>
+              </button>
+            ) : (
+              <p className="flex items-start gap-2 text-[13px]" data-testid="ask-step" data-status={state}>
+                <StepMark state={state} />
+                <span>{stepText(step, t, labels)}</span>
+              </p>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function stepText(step: AskStep, t: (typeof COPY)["en"], labels: Record<Tab, string>) {
+  if (step.id === "understand") return t.stepUnderstand;
+  if (step.id === "route") return step.path === "model" ? t.stepModel : t.stepFast;
+  if (step.id === "check") return step.status === "retried" ? t.stepRetry : t.stepCheck;
+  if (step.id === "pull") return t.stepPull.replace("{rows}", String(step.rows ?? 0)).replace("{views}", (step.views ?? []).join(", "));
+  if (step.id === "highlights") return t.stepHighlights;
+  if (step.id === "show") {
+    const tab = step.tab && step.tab in labels ? labels[step.tab as Tab] : "";
+    return tab ? t.stepShow.replace("{tab}", tab) : t.stepShowCard;
+  }
+  return step.message || t.stepFailed;
+}
+
+function StepMark({ state }: { state: "done" | "failed" | "active" | "wait" }) {
+  if (state === "active") {
+    return <span className="mt-1 h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-marigold border-t-transparent" aria-hidden />;
+  }
+  if (state === "failed") {
+    return <span className="mt-0.5 text-[13px] font-bold text-[#8C2F28]" aria-hidden>!</span>;
+  }
+  return <span className="mt-0.5 text-[13px] font-bold text-[#17663A]" aria-hidden>✓</span>;
 }

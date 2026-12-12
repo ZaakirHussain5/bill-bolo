@@ -194,6 +194,30 @@ export type ReportPayload = {
   };
 };
 
+export type AskStep = {
+  id: string;
+  status: "done" | "failed" | "retried";
+  path?: string;
+  views?: string[];
+  rows?: number;
+  tab?: string | null;
+  retries?: number;
+  count?: number;
+  message?: string;
+};
+
+export type AskHighlight = {
+  kind: "explanation" | "recommendation" | "suggestion";
+  text: string;
+  question: string;
+};
+
+export type AskFocus = {
+  tab: "sales" | "customers" | "items" | "gst" | null;
+  preset: ReportPreset | null;
+  highlight: string[];
+};
+
 export type AskAnswer = {
   sample: boolean;
   path: "fast" | "sql" | "refused";
@@ -206,6 +230,9 @@ export type AskAnswer = {
   row_count: number;
   refused: string | null;
   skipped_unpriced: number;
+  steps: AskStep[];
+  focus: AskFocus;
+  highlights: AskHighlight[];
 };
 
 export type WhatsAppDelivery = "sending" | "accepted" | "sent" | "delivered" | "read" | "failed";
