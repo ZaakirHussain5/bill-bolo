@@ -1,6 +1,6 @@
 """Sample bills for the shared demo shop.
 
-Rows are tagged ``sample-v1``. A later run deletes only those tags on this shop.
+Rows are tagged ``sample-v2``. A later run deletes only those tags on this shop.
 Real bills (an empty tag) and every WhatsApp table are left alone.
 """
 
@@ -10,7 +10,7 @@ import random
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from app.config import demo_reports_enabled
@@ -94,6 +94,14 @@ def seed_sample_shop(db: Session) -> None:
     current = db.get(Setting, SETTING_KEY)
     if current is not None and current.value == TAG:
         return
+    if db.get_bind().dialect.name == "postgresql":
+        # One instance seeds; others wait here, then see the finished tag and leave.
+        db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": 20261211})
+        db.expire_all()
+        current = db.get(Setting, SETTING_KEY)
+        if current is not None and current.value == TAG:
+            db.commit()
+            return
     from app.auth import get_or_create_demo_shop
 
     shop = get_or_create_demo_shop(db)
@@ -112,6 +120,8 @@ def _delete_tagged(db: Session, user_id: int) -> None:
     """Drop earlier sample rows for this shop. Empty tags and other shops stay."""
     db.execute(delete(Bill).where(Bill.user_id == user_id, Bill.seed_tag.like("sample-%")))
     db.flush()
+    # The bulk delete bypasses the session, so drop any loaded copies of those rows.
+    db.expunge_all()
 
 
 def _fill(db: Session, user_id: int, items: list[Item]) -> None:
@@ -120,11 +130,15 @@ def _fill(db: Session, user_id: int, items: list[Item]) -> None:
     weights = [WEIGHTS.get(item.slug, 2) for item in stocked]
     one_offs = list(ONE_OFFS)
     rng.shuffle(one_offs)
+    bills: list[Bill] = []
     day = START
     while day <= END:
         for _ in range(_bills_today(rng, day)):
-            _add_bill(db, rng, user_id, stocked, weights, one_offs, day)
+            bills.append(_make_bill(rng, user_id, stocked, weights, one_offs, day))
         day += timedelta(days=1)
+    # One flush inserts every bill and line in a few batched statements, which keeps
+    # a cold start against a remote Postgres within the function time limit.
+    db.add_all(bills)
     db.flush()
 
 
@@ -137,15 +151,14 @@ def _bills_today(rng: random.Random, day: date) -> int:
     return rng.choice((5, 6, 7, 8))
 
 
-def _add_bill(
-    db: Session,
+def _make_bill(
     rng: random.Random,
     user_id: int,
     items: list[Item],
     weights: list[int],
     one_offs: list[str],
     day: date,
-) -> None:
+) -> Bill:
     kind = rng.choices(("walk", "repeat", "once"), weights=(46, 40, 14), k=1)[0]
     name, phone, gstin, state, tax = "", "", "", "", "cgst_sgst"
     if kind == "repeat":
@@ -176,8 +189,6 @@ def _add_bill(
         tax_split=tax,
         seed_tag=TAG,
     )
-    db.add(bill)
-    db.flush()
     count = rng.choice((1, 2, 2, 3, 4))
     chosen = rng.choices(items, weights=weights, k=count)
     seen: set[int] = set()
@@ -187,9 +198,8 @@ def _add_bill(
             continue
         seen.add(item.id)
         position += 1
-        db.add(
+        bill.lines.append(
             BillLine(
-                bill_id=bill.id,
                 item_id=item.id,
                 name=item.name,
                 name_hi=item.name_hi or "",
@@ -201,6 +211,7 @@ def _add_bill(
                 position=position,
             )
         )
+    return bill
 
 
 def _qty(rng: random.Random, unit: str, slug: str) -> str:
