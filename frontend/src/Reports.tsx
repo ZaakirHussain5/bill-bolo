@@ -20,6 +20,8 @@ const COPY: Record<
     month: string;
     ask: string;
     close: string;
+    collapse: string;
+    expandAsk: string;
     sales: string;
     customers: string;
     items: string;
@@ -71,6 +73,8 @@ const COPY: Record<
     month: "Last month",
     ask: "Ask",
     close: "Close",
+    collapse: "Collapse",
+    expandAsk: "Open Ask",
     sales: "Sales",
     customers: "Customers",
     items: "Items",
@@ -122,6 +126,8 @@ const COPY: Record<
     month: "Pichla mahina",
     ask: "Poocho",
     close: "Band",
+    collapse: "Band karo",
+    expandAsk: "Poocho kholo",
     sales: "Sales",
     customers: "Grahak",
     items: "Items",
@@ -173,6 +179,8 @@ const COPY: Record<
     month: "पिछला महीना",
     ask: "पूछें",
     close: "बंद",
+    collapse: "समेटें",
+    expandAsk: "पूछें खोलें",
     sales: "बिक्री",
     customers: "ग्राहक",
     items: "सामान",
@@ -229,13 +237,35 @@ const PROMPTS = [
 
 type Turn = { id: number; question?: string; answer?: AskAnswer };
 
+const ASK_OPEN_KEY = "billbolo.reports.askOpen";
+
+function readAskOpen(): boolean {
+  try {
+    return localStorage.getItem(ASK_OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function storeAskOpen(open: boolean) {
+  try {
+    localStorage.setItem(ASK_OPEN_KEY, open ? "1" : "0");
+  } catch {
+    /* private mode */
+  }
+}
+
 export function Reports() {
   const { lang } = useLang();
   const t = COPY[lang];
   const [preset, setPreset] = useState<ReportPreset>("last_month");
   const [tab, setTab] = useState<Tab>("sales");
   const [report, setReport] = useState<ReportPayload | null>(null);
-  const [askOpen, setAskOpen] = useState(false);
+  const [askOpen, setAskOpen] = useState(readAskOpen);
+  const edgeRef = useRef<HTMLButtonElement>(null);
+  const fabRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const [thread, setThread] = useState<Turn[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -268,11 +298,38 @@ export function Reports() {
     };
   }, [preset]);
 
+  function setOpen(next: boolean, focus = true) {
+    setAskOpen(next);
+    storeAskOpen(next);
+    if (!focus) return;
+    window.setTimeout(() => {
+      if (next) {
+        inputRef.current?.focus();
+        return;
+      }
+      const wide = window.matchMedia("(min-width: 768px)").matches;
+      (wide ? edgeRef : fabRef).current?.focus();
+    }, 280);
+  }
+
+  useEffect(() => {
+    if (panelRef.current) panelRef.current.inert = !askOpen;
+  }, [askOpen]);
+
+  useEffect(() => {
+    if (!askOpen) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [askOpen]);
+
   async function submit(question: string) {
     const trimmed = question.trim();
     if (!trimmed || busyRef.current) return;
     setMissed(false);
-    setAskOpen(true);
+    setOpen(true, false);
     setError("");
     const id = idRef.current++;
     setThread((prev) => [...prev, { id, question: trimmed }]);
@@ -323,7 +380,7 @@ export function Reports() {
 
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto px-4 pb-28 md:px-6" data-testid="reports-page">
-      <div className="flex flex-wrap items-center gap-2 pt-1">
+      <div className="sticky top-0 z-30 -mx-4 flex flex-wrap items-center gap-2 bg-[#f4efe6]/95 px-4 pb-2 pt-1 backdrop-blur md:static md:mx-0 md:bg-transparent md:px-0 md:pb-0 md:backdrop-blur-none">
         {report?.sample ? (
           <span className="inline-flex h-7 items-center rounded-full bg-[#FFF4E2] px-2.5 text-[11px] font-bold uppercase tracking-wide text-[#8A5A12]" data-testid="sample-badge">
             {t.sample}
@@ -348,20 +405,12 @@ export function Reports() {
               {label}
             </button>
           ))}
-          <button
-            type="button"
-            data-testid="ask-open"
-            onClick={() => setAskOpen((open) => !open)}
-            className={`h-10 rounded-full px-4 text-[14px] font-bold text-white ${askOpen ? "bg-ink" : "bg-marigold shadow-mic"}`}
-          >
-            {askOpen ? t.close : t.ask}
-          </button>
         </div>
       </div>
 
       {error ? <p className="mt-3 rounded-2xl bg-[#F8E6E3] px-3 py-2 text-[14px] text-[#8C2F28]">{error}</p> : null}
 
-      <div className={askOpen ? "mt-3 hidden gap-2 md:flex" : "mt-3 flex gap-2 overflow-x-auto"} role="tablist">
+      <div className="mt-3 flex gap-2 overflow-x-auto" role="tablist">
         {TABS.map((id) => (
           <button
             key={id}
@@ -377,8 +426,8 @@ export function Reports() {
         ))}
       </div>
 
-      <div className={`mt-3 grid min-h-0 flex-1 gap-4 ${askOpen ? "md:grid-cols-[minmax(0,1fr)_400px]" : ""}`}>
-        <div className={askOpen ? "hidden md:block" : "block"} data-testid={`panel-${tab}`}>
+      <div className="mt-3 flex min-h-0 flex-1 items-start gap-3">
+        <div className="min-w-0 flex-1" data-testid={`panel-${tab}`}>
           {!report ? (
             <p className="px-2 py-8 text-ink-soft">{t.working}</p>
           ) : tab === "sales" ? (
@@ -398,11 +447,54 @@ export function Reports() {
           )}
         </div>
 
-        {askOpen ? (
-          <aside className="flex min-w-0 flex-col gap-3" data-testid="ask-panel" aria-label={t.askTitle}>
-            <div>
-              <h2 className="text-[22px] font-semibold tracking-tight">{t.askTitle}</h2>
-              <p className="mt-1 text-[13px] leading-snug text-ink-soft">{t.askBody}</p>
+        <button
+          ref={edgeRef}
+          type="button"
+          data-testid="ask-expand"
+          aria-expanded={false}
+          aria-controls="ask-panel"
+          onClick={() => setOpen(true)}
+          className={askOpen ? "hidden" : "sticky top-3 hidden h-fit shrink-0 flex-col items-center gap-2 rounded-full bg-marigold px-3 py-4 text-[13px] font-bold text-white shadow-mic md:flex"}
+        >
+          <MicIcon className="h-5 w-5" />
+          <span className="[writing-mode:vertical-rl]">{t.ask}</span>
+        </button>
+        <button
+          ref={fabRef}
+          type="button"
+          data-testid="ask-expand"
+          aria-expanded={false}
+          aria-controls="ask-panel"
+          onClick={() => setOpen(true)}
+          className={askOpen ? "hidden" : "fixed bottom-[88px] right-4 z-40 flex h-14 items-center gap-2 rounded-full bg-marigold px-4 text-[15px] font-bold text-white shadow-mic md:hidden"}
+        >
+          <MicIcon className="h-5 w-5" />
+          {t.ask}
+        </button>
+        <aside
+          ref={panelRef}
+          id="ask-panel"
+          data-testid="ask-panel"
+          aria-labelledby="ask-title"
+          aria-hidden={!askOpen}
+          className={`motion-reduce:transition-none max-md:fixed max-md:inset-x-3 max-md:bottom-[84px] max-md:top-[8.75rem] max-md:z-40 max-md:overflow-y-auto max-md:rounded-[28px] max-md:bg-[#f4efe6] max-md:p-3 max-md:shadow-paper max-md:transition-transform max-md:duration-300 max-md:ease-out md:sticky md:top-3 md:max-h-[calc(100dvh-8.5rem)] md:shrink-0 md:overflow-x-hidden md:overflow-y-auto md:transition-[width] md:duration-300 md:ease-out ${askOpen ? "max-md:translate-y-0 md:w-[400px]" : "pointer-events-none max-md:translate-y-[120%] md:w-0"}`}
+        >
+          <div className="flex min-w-0 flex-col gap-3 md:w-[400px] md:pr-1">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 id="ask-title" className="text-[22px] font-semibold tracking-tight">{t.askTitle}</h2>
+                <p className="mt-1 text-[13px] leading-snug text-ink-soft">{t.askBody}</p>
+              </div>
+              <button
+                type="button"
+                data-testid="ask-collapse"
+                aria-expanded={askOpen}
+                aria-controls="ask-panel"
+                onClick={() => setOpen(false)}
+                className="h-11 shrink-0 rounded-full px-3 text-[14px] font-semibold text-ink-soft"
+              >
+                {t.collapse}
+              </button>
             </div>
             <div className="flex flex-col gap-3">
               {thread.map((turn) => (
@@ -445,6 +537,7 @@ export function Reports() {
               }}
             >
               <input
+                ref={inputRef}
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 placeholder={t.placeholder}
@@ -463,8 +556,8 @@ export function Reports() {
                 {voice.active ? <Waveform /> : <MicIcon className="h-5 w-5" />}
               </button>
             </form>
-          </aside>
-        ) : null}
+          </div>
+        </aside>
       </div>
     </div>
   );
