@@ -146,6 +146,19 @@ def _add_line(db: Session, bill: Bill, item: Item, qty: Decimal, unit: str | Non
     return line
 
 
+def _add_or_merge(db: Session, bill: Bill, item: Item, qty: Decimal, unit: str | None, heard: str) -> tuple[BillLine, bool]:
+    """Say an item twice and it is one line with the sum, not two lines."""
+    final_qty, final_unit = convert_qty(D(qty), unit, item.unit)
+    for line in reversed(list(bill.lines)):
+        if line.item_id == item.id and line.unit == final_unit:
+            line.qty = qty_str(D(line.qty) + final_qty)
+            if heard:
+                line.heard = heard
+            db.flush()
+            return line, True
+    return _add_line(db, bill, item, qty, unit, heard), False
+
+
 def _set_qty(line: BillLine, item: Item, qty: Decimal, unit: str | None, heard: str) -> None:
     final_qty, final_unit = convert_qty(D(qty), unit, item.unit)
     line.qty = qty_str(final_qty)
@@ -298,6 +311,12 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
         db.flush()
         return {"bill": bill, "effects": effects, "speech": _speech(action, effects, bill), "action": action}
 
+    for name in parsed.get("replace") or []:
+        gone = find_bill_line(name, list(bill.lines), by_id)
+        if gone is not None:
+            effects.append({"type": "removed", "name": gone.name, "heard": name, "line_id": gone.id})
+            bill.lines.remove(gone)
+            db.delete(gone)
     for entry in items:
         _add_or_ask(db, bill, catalogue, entry, effects, by_id)
     if action == "add" and parsed.get("discount"):
@@ -404,6 +423,16 @@ def _add_unknown_line(db: Session, bill: Bill, entry: dict, heard: str) -> BillL
     return line
 
 
+def _same_unknown_line(bill: Bill, entry: dict) -> BillLine | None:
+    spoken = canonical_unit(entry.get("unit")) if entry.get("unit") else None
+    unit = {"g": "kg", "ml": "l", "dozen": "piece"}.get(spoken or "", spoken or "piece")
+    key = _display_name(entry["name"]).lower()
+    for line in reversed(list(bill.lines)):
+        if line.item_id is None and (line.name or "").lower() == key and line.unit == unit:
+            return line
+    return None
+
+
 def _add_or_ask(
     db: Session, bill: Bill, catalogue: list[Item], entry: dict, effects: list[dict], by_id: dict | None = None
 ) -> None:
@@ -438,10 +467,12 @@ def _add_or_ask(
             )
         return
     if found.status == "match" and found.item is not None:
-        line = _add_line(db, bill, found.item, D(entry["qty"]), entry.get("unit"), heard)
+        line, merged = _add_or_merge(db, bill, found.item, D(entry["qty"]), entry.get("unit"), heard)
         effects.append(
             {
-                "type": "added",
+                # A merged line reads as "updated" so Undo puts the old quantity back.
+                "type": "updated" if merged else "added",
+                "merged": merged,
                 "name": line.name,
                 "qty": line.qty,
                 "unit": line.unit,
@@ -472,6 +503,22 @@ def _add_or_ask(
             else:
                 effects.append(_clarify("no_item", t("ask_items")))
         return
+    same = _same_unknown_line(bill, entry)
+    if same is not None:
+        spoken = canonical_unit(entry.get("unit")) if entry.get("unit") else None
+        extra = D(entry["qty"])
+        if spoken == "g":
+            extra = extra / Decimal(1000)
+        elif spoken == "ml":
+            extra = extra / Decimal(1000)
+        elif spoken == "dozen":
+            extra = extra * Decimal(12)
+        same.qty = qty_str(D(same.qty) + extra)
+        db.flush()
+        effects.append(
+            {"type": "updated", "merged": True, "name": same.name, "qty": same.qty, "unit": same.unit, "heard": heard, "line_id": same.id}
+        )
+        return
     line = _add_unknown_line(db, bill, entry, heard)
     effects.append(
         {
@@ -493,7 +540,7 @@ def add_known(
     unit: str | None,
     heard: str,
 ) -> BillLine:
-    line = _add_line(db, bill, item, qty, unit, heard)
+    line, _ = _add_or_merge(db, bill, item, qty, unit, heard)
     db.commit()
     db.refresh(bill)
     return line
@@ -504,8 +551,8 @@ def _speech(action: str, effects: list[dict], bill: Bill, lang: str | None = Non
     if any(effect["type"] == "query" for effect in effects):
         return rupee_speech(_totals(bill)["payable"], lang)
     ambiguous = [effect for effect in effects if effect["type"] == "ambiguous"]
-    added = [effect for effect in effects if effect["type"] == "added"]
-    updated = [effect for effect in effects if effect["type"] == "updated"]
+    added = [effect for effect in effects if effect["type"] == "added" or (effect["type"] == "updated" and effect.get("merged"))]
+    updated = [effect for effect in effects if effect["type"] == "updated" and not effect.get("merged")]
     removed = [effect for effect in effects if effect["type"] == "removed"]
     unknown = [effect for effect in effects if effect["type"] == "unknown"]
     clarify = [effect for effect in effects if effect["type"] == "clarify"]

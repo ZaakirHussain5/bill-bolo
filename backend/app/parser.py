@@ -130,7 +130,9 @@ PAUNE = {"paune", "pauneh"}
 FILLER_RE = re.compile(
     r"\b(i want|i need|i d like|i would like|give me|can i have|can i get|add|also|some|more|"
     r"mujhe|mujhko|humko|humein|chahiye|chaiye|please|pls|ji|bhaiya|bhai|"
-    r"dena|lena|lelo|bas|sirf|de do|dedo|kar do|kardo|kar de|karde)\b"
+    r"dena|lena|lelo|bas|sirf|de do|dedo|kar do|kardo|kar de|karde|kar dijiye|kar dijie|"
+    r"um|umm|uh|uhh|hmm|erm|matlab|haan|acha|accha|achha|achcha|arre|arey|yaar|"
+    r"ok|okay|yes|theek hai|i mean|you know)\b"
 )
 
 QUERY_RE = re.compile(
@@ -152,6 +154,8 @@ REMOVE_RE = re.compile(
     r"cancel|drop)\b"
 )
 UPDATE_RE = re.compile(r"^(nahi|nahin|nai|galat|sorry|no|nope|actually|wait)\b")
+SET_RE = re.compile(r"\b(kar do|kardo|kar de|karde|kar dijiye|kar dijie|set it to|set to)\b")
+ADD_VERB_RE = re.compile(r"\b(add|jod do|jodo|jod de|daal do|daalo|dal do|include)\b")
 CHANGE_RE = re.compile(r"\b(badal do|badal|change kar|ki jagah|make it|make that|make|change it to|change to|change|instead)\b")
 
 # Small talk and off-topic requests. A chunk like this is not an item.
@@ -203,6 +207,8 @@ def detect_action(text: str) -> str:
     has_remove = REMOVE_RE.search(roman) is not None
     starts_update = UPDATE_RE.match(roman) is not None
     has_change = CHANGE_RE.search(roman) is not None
+    if not has_change and SET_RE.search(roman) and not ADD_VERB_RE.search(roman):
+        has_change = True
     if has_remove and not starts_update:
         return "remove"
     if starts_update or has_change:
@@ -637,8 +643,109 @@ def _customer_state(original: str, roman: str) -> tuple[str | None, bool]:
     return None, True
 
 
+NEG_START_RE = re.compile(r"^(nahi|nahin|nai|galat|no|nope)\b")
+
+
+def _was_corrected(chunks: list[str], index: int) -> bool:
+    return False
+
+
+def clean_stt(text: str) -> str:
+    """Speech-to-text adds sentence punctuation ("पाँच प्रतिशत छूट।", "two maggi."). Drop it.
+
+    Decimal points stay ("2.5 kilo"); abbreviations like "kg." lose their dot only."""
+    text = re.sub(r"[।!?;…]+", ", ", text or "")
+    text = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"(\s*,)+", ",", text)
+    return text.strip(" ,")
+
+
+_NEG_WORDS = {"nahi", "nahin", "nahee", "nai", "not", "no", "nope"}
+_SOFT_NEG_WORDS = {"nahi", "nahin", "nahee", "nai", "not", "matlab"}
+_NOT_WANTED = {"chahiye", "chaiye", "chahie", "hai", "hain", "hoga"}
+
+
+def _tok(token: str) -> str:
+    return for_parse(token.strip(" ,"))
+
+
+def _is_qty(roman: str) -> bool:
+    return bool(roman) and _starts_qty(roman)
+
+
+def apply_corrections(text: str) -> tuple[str, list[str], bool]:
+    """Spoken self-corrections. Returns (text, names_to_replace, corrected).
+
+    "3 nahi 2 doodh"      -> "2 doodh"                 (the number is corrected)
+    "3 doodh nahi 2 doodh" -> "2 doodh"
+    "atta nahi chini"     -> "chini", replace ["atta"] (a different item)
+    "chini nahi chahiye"  -> "chini hatao"             (not wanted)
+    """
+    tokens = text.split()
+    replace: list[str] = []
+    corrected = False
+    guard = 0
+    while guard < 8:
+        guard += 1
+        romans = [_tok(t) for t in tokens]
+        hit = None
+        for n, word in enumerate(romans):
+            if n == 0 or n + 1 >= len(tokens) or word not in _NEG_WORDS | {"matlab"}:
+                continue
+            nxt = romans[n + 1]
+            # Rule A: "<qty> [unit] nahi <qty>"
+            if word in _NEG_WORDS | {"matlab"} and _is_qty(nxt):
+                if _is_qty(romans[n - 1]):
+                    hit = ("num", n - 1, n)
+                elif romans[n - 1] in UNIT_MAP and n >= 2 and _is_qty(romans[n - 2]):
+                    hit = ("num", n - 2, n)
+                if hit:
+                    break
+            if word not in _SOFT_NEG_WORDS:
+                continue
+            # clause bounds: the previous comma / "aur" / "and"
+            start = n - 1
+            while start > 0 and not tokens[start - 1].endswith(",") and romans[start - 1] not in {"aur", "and", "plus"}:
+                start -= 1
+            end = n + 1
+            while end < len(tokens) and not tokens[end - 1].endswith(",") and romans[end] not in {"aur", "and", "plus"}:
+                end += 1
+            left_text = " ".join(tokens[start:n])
+            right_text = " ".join(tokens[n + 1 : end])
+            left = parse_chunk(left_text)
+            right = parse_chunk(right_text)
+            if left and left.get("name") and (not right or romans[n + 1] in _NOT_WANTED):
+                if right is None or right.get("name") in _NOT_WANTED:
+                    hit = ("unwant", start, end, left["name"])
+                    break
+            elif left and left.get("name") and right and right.get("name"):
+                same = for_parse(left["name"]) == for_parse(right["name"])
+                hit = ("same" if same else "swap", start, n, left["name"], end)
+                break
+        if hit is None:
+            break
+        corrected = True
+        if hit[0] == "num":
+            tokens = tokens[: hit[1]] + tokens[hit[2] + 1 :]
+        elif hit[0] == "same":
+            tokens = tokens[: hit[1]] + tokens[hit[2] + 1 :]
+        elif hit[0] == "swap":
+            replace.append(hit[3])
+            tokens = tokens[: hit[1]] + tokens[hit[2] + 1 :]
+        else:
+            replace.append(hit[3])
+            tokens = tokens[: hit[1]] + tokens[hit[2] :]
+    return " ".join(tokens), replace, corrected
+
+
+_LEAD_NEG_RE = re.compile(
+    r"^\s*((nahi|nahin|nai|galat|sorry|no|nope|actually|wait|नहीं|नही)\s*,?\s*)+", re.I
+)
+
+
 def parse(text: str) -> dict:
-    raw = (text or "").strip()
+    raw = clean_stt((text or "").strip())
     if not raw:
         return {"action": "add", "items": []}
     found = split_discount(raw)
@@ -660,17 +767,34 @@ def parse(text: str) -> dict:
     if action in {"query", "share", "clear"}:
         return {"action": action, "items": []}
     body = _strip_action(raw, action)
+    replace: list[str] = []
+    if action in {"add", "update"}:
+        body, replace, corrected = apply_corrections(body)
+        if corrected and action == "add" and not replace:
+            action = "update"
+        if replace and not any(piece.strip() for piece in split_chunks(body)):
+            action = "remove"
+            body = " ".join(replace)
+            replace = []
     items = []
     chatter = False
-    for chunk in (piece for part in split_chunks(body) for piece in split_runon(part)):
+    raw_chunks = [piece for part in split_chunks(body) for piece in split_runon(part)]
+    chunks = [_LEAD_NEG_RE.sub("", piece).strip(" ,") for piece in raw_chunks]
+    for index, chunk in enumerate(chunks):
         parsed = parse_chunk(chunk)
         if not parsed:
             continue
-        if not parsed["unit"] and CHATTER_RE.search(for_parse(chunk)):
+        if not parsed["name"] and parsed.get("qty_given") and index + 1 < len(chunks):
+            # "um one, no make it two lux soap": the lone quantity is the thing being corrected.
+            if NEG_START_RE.match(for_parse(raw_chunks[index + 1])):
+                continue
+        if not parsed["unit"] and CHATTER_RE.search(FILLER_RE.sub(" ", for_parse(chunk))):
             chatter = True
             continue
         items.append(parsed)
     out = {"action": action, "items": items}
+    if replace:
+        out["replace"] = replace
     if chatter:
         out["chatter"] = True
     return out
