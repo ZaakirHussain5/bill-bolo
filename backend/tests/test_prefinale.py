@@ -561,3 +561,18 @@ def test_model_path_gst_answer_has_one_rupee_sign(sample, monkeypatch):
     assert body["path"] == "sql"
     assert "₹₹" not in body["headline"] and "₹" in body["headline"]
     assert "₹" not in body["speech"] and body["speech"].count("rupees") <= 1
+
+
+def test_table_headers_are_localized_and_cased():
+    from app.reports import _header
+
+    assert _header("item_name") == "Item"
+    assert _header("gst") == "GST"
+    assert _header("bill_count") == "Bill count"
+    assert _header("gst", "hi") == "जीएसटी"
+    assert _header("item_name", "hi") == "आइटम"
+    assert _header("hour", "hi") == "घंटा"
+    assert _header("discount", "hi") == "छूट"
+    assert _header("bill_count", "hi") == "बिल"
+    assert _header("discounted_bills", "hi") == "छूट वाले बिल"
+    assert _header("discount", "hinglish") == "Discount"
