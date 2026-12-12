@@ -319,11 +319,21 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
     return {"bill": bill, "effects": effects, "speech": _speech(action, effects, bill), "action": action}
 
 
+def _spoken_number(value: str) -> str:
+    """20.00 is said as 20, 12.50 stays 12.50."""
+    text = str(value or "0").strip()
+    if "." in text:
+        whole, _, frac = text.partition(".")
+        if frac.strip("0") == "":
+            return whole or "0"
+    return text
+
+
 def _discount_speech(kind: str, value: str, lang: str | None = None) -> str:
     if kind == "percent":
-        return t("discount_percent", lang, n=value)
+        return t("discount_percent", lang, n=_spoken_number(value))
     if kind == "flat":
-        return t("discount_flat", lang, n=value)
+        return t("discount_flat", lang, n=_spoken_number(value))
     return t("discount_cleared", lang)
 
 
@@ -521,7 +531,19 @@ def _speech(action: str, effects: list[dict], bill: Bill, lang: str | None = Non
         parts.append(_clarify_text(clarify[0], lang))
     if not parts:
         return t("didnt_get", lang)
-    return " ".join(parts)
+    return _sentences(parts, lang)
+
+
+def _sentences(parts: list[str], lang: str) -> str:
+    """Join reply pieces as separate sentences so they don't run together when read or spoken."""
+    stop = "।" if lang == "hi" else "."
+    out = []
+    for i, part in enumerate(parts):
+        part = part.strip()
+        if i < len(parts) - 1 and part and part[-1] not in ".?!।":
+            part += stop
+        out.append(part)
+    return " ".join(out)
 
 
 def _retell(text: str, lang: str) -> str:

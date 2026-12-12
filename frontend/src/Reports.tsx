@@ -394,7 +394,7 @@ export function Reports() {
     return () => {
       live = false;
     };
-  }, [preset]);
+  }, [preset, lang]);
 
   function setOpen(next: boolean, focus = true) {
     setAskOpen(next);
@@ -479,7 +479,7 @@ export function Reports() {
           return { ...turn, revealed: turn.revealed + 1 };
         }),
       );
-    }, 280);
+    }, 120);
     return () => window.clearTimeout(timer);
   }, [thread]);
 

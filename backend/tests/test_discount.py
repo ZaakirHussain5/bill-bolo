@@ -86,7 +86,7 @@ def test_voice_discount_phrases(client):
     assert percent.json()["parsed"]["discount"] == {"kind": "percent", "value": "5"}
     assert percent.json()["bill"]["discount_kind"] == "percent"
     assert percent.json()["bill"]["discount_value"] == "5"
-    assert percent.json()["speech"] == "Discount 5 percent"
+    assert percent.json()["speech"] == "5 percent discount applied"
     assert percent.json()["bill"]["lines"]  # the sale is still there
 
     flat = client.post("/api/bill/utterance", json={"text": "20 rupaye discount"})

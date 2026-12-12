@@ -299,3 +299,18 @@ def test_discount_count_is_a_ready_answer(sample):
     hi = _ask(sample, "पिछले महीने कितने बिलों में छूट थी?", lang="hi")
     assert hi["path"] == "fast"
     assert "छूट" in hi["headline"]
+
+
+def test_item_and_discount_reply_reads_as_sentences(client):
+    en = client.post("/api/bill/utterance", json={"text": "2 parle g and 10 percent discount"}).json()
+    assert en["speech"] == "Added one item. 10 percent discount applied"
+    client.post("/api/bill/new")
+    hing = client.post(
+        "/api/bill/utterance", json={"text": "do maggi aur bees rupaye discount"}, headers={"X-Bill-Lang": "hinglish"}
+    ).json()
+    assert hing["speech"] == "Ek cheez jod di. 20 rupaye discount laga diya"
+    client.post("/api/bill/new")
+    hi = client.post(
+        "/api/bill/utterance", json={"text": "दो पारले जी और दस प्रतिशत छूट"}, headers={"X-Bill-Lang": "hi"}
+    ).json()
+    assert hi["speech"] == "एक चीज़ जोड़ दी। 10 प्रतिशत छूट लगा दी"
