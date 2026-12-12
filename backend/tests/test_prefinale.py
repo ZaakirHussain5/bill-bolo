@@ -576,3 +576,12 @@ def test_table_headers_are_localized_and_cased():
     assert _header("bill_count", "hi") == "बिल"
     assert _header("discounted_bills", "hi") == "छूट वाले बिल"
     assert _header("discount", "hinglish") == "Discount"
+
+
+def test_money_suffix_columns_use_known_labels():
+    from app.reports import _header
+
+    assert _header("gst_paise") == "GST"
+    assert _header("gst_paise", "hi") == "जीएसटी"
+    assert _header("discount_paise", "hi") == "छूट"
+    assert _header("sales_paise") == "Sales"
