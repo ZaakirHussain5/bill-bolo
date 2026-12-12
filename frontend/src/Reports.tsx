@@ -582,7 +582,7 @@ export function Reports() {
         </button>
       </div>
 
-      <div className="mt-3 flex min-h-0 flex-1 items-start gap-3">
+      <div className="mt-3 flex shrink-0 grow items-start gap-3">
         <div className="min-w-0 flex-1" data-testid={`panel-${tab}`}>
           {pinned ? (
             <AnswerCard
