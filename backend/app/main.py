@@ -422,6 +422,10 @@ def create_app() -> FastAPI:
         # The model call (if any) runs while the active bill loads; both take round trips.
         pending = start_parse(body.text, db)
         bill = get_or_create_active(db)
+        # Two utterances at once ("1 maggi" twice) must add up, not overwrite each other:
+        # take the bill row lock, then read its lines (Postgres; SQLite is single-writer).
+        db.execute(select(Bill.id).where(Bill.id == bill.id).with_for_update())
+        db.expire(bill, ["lines"])
         parsed, parser_name = pending.result()
         result = apply_parsed(db, bill, parsed, body.context)
         db.commit()
