@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import Future, ThreadPoolExecutor
 from decimal import Decimal
 
 import httpx
@@ -12,9 +13,11 @@ from sqlalchemy.orm import Session
 
 from app.config import llm_model, llm_provider
 from app.models import Item
-from app.parser import canonical_unit, parse as rule_parse
+from app.parser import canonical_unit, parse as rule_parse, split_discount
 
 log = logging.getLogger("billbolo.llm")
+# The model call is plain HTTP, so it can run while the request loads the bill from the database.
+_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bill-parse")
 
 SCHEMA = {
     "type": "object",
@@ -82,6 +85,11 @@ def _coerce(data: dict, heard: str) -> dict:
 
 
 def llm_parse(text: str, db: Session, provider: str) -> dict:
+    return _llm_request(text, _catalogue_hint(db), provider)
+
+
+def _llm_request(text: str, catalogue_hint: str, provider: str) -> dict:
+    """The model call itself. No database access, so it is safe off the request thread."""
     url, key = _endpoint(provider)
     system = (
         "You convert a kirana shopkeeper's Hindi, English, or Hinglish utterance into JSON. "
@@ -95,7 +103,7 @@ def llm_parse(text: str, db: Session, provider: str) -> dict:
         "For a dozen, qty is the number of dozens and unit is darjan. "
         "unit is kilo, gram, litre, packet, piece, darjan, or null. "
         "name is only the product words. "
-        f"Catalogue: {_catalogue_hint(db)}."
+        f"Catalogue: {catalogue_hint}."
     )
     payload = {
         "model": llm_model(),
@@ -137,16 +145,55 @@ def llm_parse(text: str, db: Session, provider: str) -> dict:
         raise
 
 
-def parse_utterance(text: str, db: Session) -> tuple[dict, str]:
-    # Customer (and later discount) phrases stay on the rule parser so a model
+class PendingParse:
+    """A parse that may still be waiting on the model. result() never raises."""
+
+    def __init__(
+        self,
+        ready: tuple[dict, str] | None = None,
+        future: Future | None = None,
+        fallback: dict | None = None,
+        discount: dict | None = None,
+        provider: str = "rules",
+    ) -> None:
+        self._ready = ready
+        self._future = future
+        self._fallback = fallback or {"action": "add", "items": []}
+        self._discount = discount
+        self._provider = provider
+
+    def result(self) -> tuple[dict, str]:
+        if self._ready is not None:
+            return self._ready
+        try:
+            parsed = self._future.result(timeout=45)
+            if self._discount and parsed.get("action") == "add":
+                parsed["discount"] = self._discount
+            return parsed, self._provider
+        except Exception as exc:  # noqa: BLE001
+            log.warning("LLM parse failed (%s); using rules", type(exc).__name__)
+            return self._fallback, "rules"
+
+
+def start_parse(text: str, db: Session) -> PendingParse:
+    """Rules now; the model (when configured) in the background. Call result() for the answer."""
+    # Customer and discount phrases stay on the rule parser so a model
     # is never required to fill a bill header or to do money.
     ruled = rule_parse(text)
     if ruled.get("action") in {"customer", "discount"}:
-        return ruled, "rules"
+        return PendingParse(ready=(ruled, "rules"))
+    # "ek doodh, 10 percent discount": the discount stays on the rules; only the
+    # rest goes to the model, so "10 percent discount" can never become an item.
+    found = split_discount(text)
+    discount = ruled.get("discount") if found is not None else None
+    model_text = found[1] if found is not None and found[1] else text
     provider = llm_provider()
     if provider in {"openai", "groq"}:
-        try:
-            return llm_parse(text, db, provider), provider
-        except Exception:
-            log.warning("falling back to rule parser")
-    return rule_parse(text), "rules"
+        hint = _catalogue_hint(db)
+        future = _POOL.submit(_llm_request, model_text, hint, provider)
+        return PendingParse(future=future, fallback=ruled, discount=discount, provider=provider)
+    return PendingParse(ready=(ruled, "rules"))
+
+
+def parse_utterance(text: str, db: Session) -> tuple[dict, str]:
+    return start_parse(text, db).result()

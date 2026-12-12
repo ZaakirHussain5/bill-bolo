@@ -265,13 +265,13 @@ Catalogue prices are what the customer pays per unit, **GST included**. All arit
 For a line, `gross = qty × price` rounded to the paisa. At rate 0 the whole gross is taxable. Otherwise:
 
 ```
-taxable = round_half_up(gross × 100 / (100 + rate), 0.01)
-tax     = gross − taxable
-CGST    = round_half_up(tax / 2, 0.01)
-SGST    = tax − CGST
+half    = round_half_up(gross × 100 / (100 + rate) × rate / 200, 0.01)
+CGST    = SGST = half
+tax     = 2 × half
+taxable = gross − tax
 ```
 
-So taxable + CGST + SGST = gross exactly, and CGST + SGST = tax. A 2 kg atta line at ₹42 and 5% is gross ₹84.00, taxable ₹80.00, CGST ₹2.00, SGST ₹2.00. A ₹10 Parle-G at 18% is taxable ₹8.47, CGST ₹0.77, SGST ₹0.76.
+So CGST and SGST are always equal, taxable + CGST + SGST = gross exactly, and an odd paisa sits in the taxable value. A 2 kg atta line at ₹42 and 5% is gross ₹84.00, taxable ₹80.00, CGST ₹2.00, SGST ₹2.00. A ₹10 Parle-G at 18% is taxable ₹8.48, CGST ₹0.76, SGST ₹0.76. IGST bills keep the whole tax in IGST (taxable = gross × 100 / (100 + rate)).
 
 Spoken units convert before pricing: grams to kilograms, millilitres to litres, and a darjan to 12 pieces when the catalogue unit is a piece.
 

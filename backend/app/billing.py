@@ -34,6 +34,7 @@ def _get_setting(db: Session, key: str) -> str | None:
 
 
 def _set_setting(db: Session, key: str, value: str) -> None:
+    db.info.get("missing_settings", set()).discard(key)
     row = db.get(Setting, key)
     if row is None:
         db.add(Setting(key=key, value=value))
@@ -156,8 +157,10 @@ def _set_qty(line: BillLine, item: Item, qty: Decimal, unit: str | None, heard: 
 def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = None) -> dict:
     action = parsed.get("action") or "add"
     items = [dict(entry) for entry in (parsed.get("items") or [])]
-    catalogue = active_items(db)
-    by_id = items_by_id(db)
+    # One catalogue query instead of two (active list + id map); same order as active_items.
+    every_item = list(db.scalars(select(Item).order_by(Item.name)).all())
+    catalogue = [item for item in every_item if item.active == 1]
+    by_id = {item.id: item for item in every_item}
     effects: list[dict] = []
 
     # Answer to a follow-up question, e.g. "3" after "How many kilos of atta?".
@@ -297,10 +300,31 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
 
     for entry in items:
         _add_or_ask(db, bill, catalogue, entry, effects, by_id)
+    if action == "add" and parsed.get("discount"):
+        # "do kilo atta, 10 percent discount": the items above, then the bill discount.
+        try:
+            kind, value = normalize_discount(
+                (parsed.get("discount") or {}).get("kind", ""),
+                (parsed.get("discount") or {}).get("value", "0"),
+            )
+        except ValueError as exc:
+            effects.append({"type": "discount_error", "speech": str(exc)})
+        else:
+            bill.discount_kind = kind
+            bill.discount_value = value
+            effects.append({"type": "discount", "speech": _discount_speech(kind, value), "kind": kind, "value": value})
     if not effects and action == "add":
         effects.append(_clarify("no_item", t("ask_items")))
     db.flush()
     return {"bill": bill, "effects": effects, "speech": _speech(action, effects, bill), "action": action}
+
+
+def _discount_speech(kind: str, value: str, lang: str | None = None) -> str:
+    if kind == "percent":
+        return t("discount_percent", lang, n=value)
+    if kind == "flat":
+        return t("discount_flat", lang, n=value)
+    return t("discount_cleared", lang)
 
 
 def _clarify(kind: str, question: str, **context) -> dict:
@@ -486,6 +510,11 @@ def _speech(action: str, effects: list[dict], bill: Bill, lang: str | None = Non
         parts.append(t("added_1", lang) if n == 1 else t("added_n", lang, n=n))
     if unknown:
         parts.append(t("added_unknown", lang, name=unknown[0]["name"]))
+    for effect in effects:
+        if effect["type"] == "discount":
+            parts.append(_discount_speech(effect.get("kind") or "", effect.get("value") or "0", lang))
+        elif effect["type"] == "discount_error":
+            parts.append(t("bad_discount", lang))
     if ambiguous:
         parts.append(t("which", lang))
     elif clarify:
@@ -517,6 +546,8 @@ def reply_speech(result: dict, lang: str) -> str:
             return t("share_blocked", lang, name=effect.get("name") or "")
         if kind == "share":
             return t("share", lang)
+        if kind in {"discount_error", "discount"} and result.get("action") != "discount":
+            continue
         if kind == "discount_error":
             return t("bad_discount", lang)
         if kind == "discount":
@@ -542,8 +573,17 @@ def shop_state(bill: Bill) -> str:
     session = object_session(bill)
     if session is None:
         return ""
-    row = session.get(Setting, scoped_key("shop_state", bill.user_id))
-    return (row.value or "") if row else ""
+    key = scoped_key("shop_state", bill.user_id)
+    # session.get caches rows it finds, but a missing row is queried again every time.
+    # Remember misses for this session so pricing many bills costs one lookup, not one per bill.
+    missing = session.info.setdefault("missing_settings", set())
+    if key in missing:
+        return ""
+    row = session.get(Setting, key)
+    if row is None:
+        missing.add(key)
+        return ""
+    return row.value or ""
 
 
 def resolved_tax_split(bill: Bill) -> str:

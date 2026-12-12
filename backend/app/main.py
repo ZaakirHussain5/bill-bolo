@@ -49,7 +49,7 @@ from app.gst import D
 from app.i18n import current_lang, reset_lang, set_lang
 from app.langdetect import detect_lang
 from app.layout_settings import dumps_layout, loads_layout
-from app.llm import parse_utterance
+from app.llm import start_parse
 from app.models import Bill, Item
 from app.parser import canonical_unit
 from app.stt import transcribe
@@ -393,8 +393,10 @@ def create_app() -> FastAPI:
 
     @app.post("/api/bill/utterance")
     def utterance(body: UtteranceIn, db: Session = Depends(get_db)):
+        # The model call (if any) runs while the active bill loads; both take round trips.
+        pending = start_parse(body.text, db)
         bill = get_or_create_active(db)
-        parsed, parser_name = parse_utterance(body.text, db)
+        parsed, parser_name = pending.result()
         result = apply_parsed(db, bill, parsed, body.context)
         db.commit()
         db.refresh(result["bill"])
@@ -528,7 +530,9 @@ def create_app() -> FastAPI:
         active = get_active_bill(db)
         active_id = active.id if active else None
         user_id = acting_user_id(db)
-        rows = db.scalars(select(Bill).order_by(Bill.id.desc())).all()
+        owner = Bill.user_id.is_(None) if user_id is None else Bill.user_id == user_id
+        # Bill.lines loads with selectin: two queries for every bill, not one per bill.
+        rows = db.scalars(select(Bill).where(owner).order_by(Bill.id.desc())).all()
         out = []
         for bill in rows:
             if not bill.lines or not owns(bill, user_id):

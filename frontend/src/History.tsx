@@ -14,21 +14,58 @@ export function History({
   onError: (message: string) => void;
 }) {
   const { t } = useLang();
-  const [rows, setRows] = useState<BillSummary[]>([]);
+  const [rows, setRows] = useState<BillSummary[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    let live = true;
+    setFailed(false);
     void api
       .history()
-      .then(setRows)
-      .catch((error: unknown) => onError(error instanceof Error ? error.message : t.historyFailed));
+      .then((next) => {
+        if (live) setRows(next);
+      })
+      .catch((error: unknown) => {
+        if (!live) return;
+        setFailed(true);
+        onError(error instanceof Error ? error.message : t.historyFailed);
+      });
+    return () => {
+      live = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onError]);
+  }, [onError, attempt]);
 
   const groups = new Map<string, BillSummary[]>();
-  for (const row of rows) {
+  for (const row of rows ?? []) {
     const list = groups.get(row.day_label) ?? [];
     list.push(row);
     groups.set(row.day_label, list);
+  }
+
+  if (rows === null) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-8 text-center" data-testid="history-state">
+        <p className="text-[13px] font-semibold uppercase tracking-[0.16em] text-marigold">{t.tabHistory}</p>
+        {failed ? (
+          <>
+            <p className="mt-2 text-[20px] font-medium">{t.historyFailed}</p>
+            <p className="mt-2 text-[14px] text-ink-soft">{t.loadFailedHint}</p>
+            <button
+              type="button"
+              onClick={() => setAttempt((n) => n + 1)}
+              className="mt-4 h-11 rounded-full bg-ink px-5 text-[14px] font-semibold text-cream"
+              data-testid="history-retry"
+            >
+              {t.retry}
+            </button>
+          </>
+        ) : (
+          <p className="mt-2 text-[16px] text-ink-soft" role="status">{t.listLoading}</p>
+        )}
+      </div>
+    );
   }
 
   if (rows.length === 0) {

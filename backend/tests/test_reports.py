@@ -264,7 +264,7 @@ def test_model_highlights_drop_numbers_that_are_not_in_the_rows(client, monkeypa
     finally:
         db.close()
 
-    def fake(_question, _dialect, _error, _lang):
+    def fake(_question, _dialect, _error, _lang, _span=None):
         return {
             "answerable": True,
             "sql": "SELECT COUNT(*) AS bills, COALESCE(SUM(payable), 0) AS payable FROM shop_bills",

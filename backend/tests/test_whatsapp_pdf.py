@@ -45,13 +45,14 @@ def test_pipeline_totals_match_price_bill_and_line_amounts(client):
     assert atta["taxable"] + atta["cgst"] + atta["sgst"] == atta["gross"]
     parle = next(line for line in view["lines"] if line["name"] == "Parle-G")
     assert parle["gross"] == Decimal("10.00")
-    assert (parle["cgst"] + parle["sgst"]) == Decimal("1.53")
+    assert parle["cgst"] == parle["sgst"]
+    assert (parle["cgst"] + parle["sgst"]) == Decimal("1.52")
 
     outcome = _priced_demo()
     text = outcome.messages[0].body
     assert "₹178.00" in text
     assert "₹8.00" in text
-    assert "₹1.53" in text
+    assert "₹1.52" in text
 
 
 def test_pdf_embeds_devanagari_font_and_shaping_changes_pixels(client):

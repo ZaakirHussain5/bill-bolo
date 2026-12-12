@@ -436,6 +436,113 @@ def parse_discount(text: str) -> dict | None:
     return None
 
 
+# Round numbers a shopkeeper says for a discount, beyond NUMBER_WORDS (which stops at 20).
+DISCOUNT_NUMBER_WORDS: dict[str, Decimal] = {
+    "twenty": Decimal(20),
+    "pachchis": Decimal(25),
+    "pachis": Decimal(25),
+    "pachees": Decimal(25),
+    "twenty five": Decimal(25),
+    "thirty": Decimal(30),
+    "tees": Decimal(30),
+    "forty": Decimal(40),
+    "chalis": Decimal(40),
+    "chaalis": Decimal(40),
+    "fifty": Decimal(50),
+    "pachas": Decimal(50),
+    "pachaas": Decimal(50),
+    "pachaass": Decimal(50),
+    "sixty": Decimal(60),
+    "seventy": Decimal(70),
+    "sattar": Decimal(70),
+    "eighty": Decimal(80),
+    "assi": Decimal(80),
+    "ninety": Decimal(90),
+    "nabbe": Decimal(90),
+    "hundred": Decimal(100),
+    "sau": Decimal(100),
+}
+_DISCOUNT_WORD = r"(?:discount|discaunt|chhoot|chhut|chhhoot|chhoo?t|off)"
+_DISCOUNT_PCT = r"(?:percent|pratishat|percentage|pratishath)"
+_DISCOUNT_RS = r"(?:rupaye|rupay|rupee|rupees|rs|rupye|rupiya|rupiye|rupaiye)"
+_DISCOUNT_NUM = r"(?:\d+(?:[∯.]\d+)?|[a-z]+(?:\s+[a-z]+)?)"
+_DISCOUNT_TAIL = r"(?:\s+(?:do|de|de do|dedo|dena|dijiye|dijie|lagao|laga do|lagado|kar do|kardo|karo|please|chahiye))*"
+_DISCOUNT_PHRASES = (
+    re.compile(
+        rf"(?P<num>{_DISCOUNT_NUM})\s+(?P<unit>{_DISCOUNT_PCT}|{_DISCOUNT_RS})\s+(?:(?:ka|ki|ke|of)\s+)?{_DISCOUNT_WORD}{_DISCOUNT_TAIL}\b"
+    ),
+    re.compile(
+        rf"\b{_DISCOUNT_WORD}\s+(?:(?:of|ka|ki)\s+)?(?P<num>{_DISCOUNT_NUM})\s+(?P<unit>{_DISCOUNT_PCT}|{_DISCOUNT_RS}){_DISCOUNT_TAIL}\b"
+    ),
+)
+# Words that can sit around a discount without naming anything to sell.
+_DISCOUNT_FILLER = {
+    "aur", "and", "bhi", "also", "bill", "par", "pe", "on", "the", "total", "give", "apply",
+    "do", "de", "dedo", "dena", "dijiye", "please", "karo", "kar", "lagao", "laga", "ji",
+    "bhaiya", "is", "this", "us", "mein", "me", "a", "an", "uspe", "ispe", "pura", "poore",
+}
+
+
+def _discount_amount(phrase: str) -> str | None:
+    """'10', 'das', 'fifty', 'two hundred', 'dedh sau' -> a plain number string, or None."""
+    words = phrase.replace("∯", ".").split()
+    if not words:
+        return None
+    value: Decimal | None = None
+    if len(words) == 1:
+        token = words[0]
+        if re.fullmatch(r"\d+(?:\.\d+)?", token):
+            value = Decimal(token)
+        else:
+            value = DISCOUNT_NUMBER_WORDS.get(token, NUMBER_WORDS.get(token))
+    elif len(words) == 2:
+        joined = " ".join(words)
+        if joined in DISCOUNT_NUMBER_WORDS:
+            value = DISCOUNT_NUMBER_WORDS[joined]
+        elif words[1] in {"hundred", "sau"}:
+            head = Decimal(words[0]) if re.fullmatch(r"\d+(?:\.\d+)?", words[0]) else NUMBER_WORDS.get(words[0])
+            value = head * 100 if head is not None else None
+    if value is None or value <= 0:
+        return None
+    rendered = format(value, "f")
+    if "." in rendered:
+        rendered = rendered.rstrip("0").rstrip(".")
+    return rendered or None
+
+
+def split_discount(text: str) -> tuple[dict, str] | None:
+    """Find "10 percent discount" or "fifty rupees discount do" anywhere in an utterance.
+
+    Returns (discount, rest): the bill discount and whatever else was said, as
+    romanised text ("" when the utterance was only the discount). None when no
+    discount with an amount was said. The amount never becomes an item.
+    """
+    prepared = (text or "").replace("%", " percent ").replace("％", " percent ").replace("₹", " rs ")
+    roman = re.sub(r"\s+", " ", for_parse(prepared)).strip()
+    if not roman or not re.search(rf"\b{_DISCOUNT_WORD}\b", roman):
+        return None
+    for pattern in _DISCOUNT_PHRASES:
+        for match in pattern.finditer(roman):
+            num = match.group("num")
+            words = num.split()
+            # "kilo atta das percent": keep only the words that are part of the number.
+            amount = _discount_amount(num)
+            if amount is None and len(words) == 2:
+                amount = _discount_amount(words[1])
+                start = match.start("num") + len(words[0]) + 1
+            else:
+                start = match.start()
+            if amount is None:
+                continue
+            kind = "percent" if re.fullmatch(_DISCOUNT_PCT, match.group("unit")) else "flat"
+            rest = (roman[:start] + " " + roman[match.end():]).strip()
+            rest = re.sub(r"\s+", " ", rest)
+            rest = re.sub(r"^(?:aur|and|plus)\b\s*|\s*\b(?:aur|and|plus)$", "", rest).strip()
+            meaningful = [word for word in rest.split() if word not in _DISCOUNT_FILLER]
+            return {"kind": kind, "value": amount}, (rest if meaningful else "")
+    return None
+
+
 def parse_customer(text: str) -> dict | None:
     """A customer detail, when the utterance is clearly about the buyer and not a sale.
 
@@ -534,6 +641,15 @@ def parse(text: str) -> dict:
     raw = (text or "").strip()
     if not raw:
         return {"action": "add", "items": []}
+    found = split_discount(raw)
+    if found is not None:
+        discount, rest = found
+        if rest:
+            parsed = parse(rest)
+            if parsed.get("action") == "add" and parsed.get("items"):
+                parsed["discount"] = discount
+                return parsed
+        return {"action": "discount", "discount": discount, "items": []}
     discount = parse_discount(raw)
     if discount:
         return discount
