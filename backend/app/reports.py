@@ -1179,6 +1179,8 @@ def _complete(question: str, dialect: str, error: str, lang: str, span: tuple[da
         "You do not know the results, so never write a figure in it: put placeholders in curly braces with a result column "
         "name from the first result row, and {period} for the period. Example: "
         "'Your top customer in {period} was {customer_name}, with {sales_paise} across {bill_count} bills.' "
+        "A money placeholder is filled in as rupees already (for example ₹493 or 493 rupees), and an hour placeholder "
+        "as a clock time, so never write paise, paisa, पैसे, rupees, रुपये, बजे or PM right after a placeholder. "
         "chart is bar or none. label_column and value_column are result column names."
     )
     if error:
@@ -1698,6 +1700,23 @@ def _value_paise(column: str, value) -> int | None:
     return int(number.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _hour_hi(hour: int) -> str:
+    """18 -> शाम 6 बजे. Parts of the day follow everyday Hindi usage."""
+    if hour == 0:
+        part = "रात"
+    elif hour < 4:
+        part = "रात"
+    elif hour < 12:
+        part = "सुबह"
+    elif hour < 16:
+        part = "दोपहर"
+    elif hour < 20:
+        part = "शाम"
+    else:
+        part = "रात"
+    return f"{part} {hour % 12 or 12} बजे"
+
+
 def _display(column: str, value, row: dict, lang: str = "en", *, spoken: bool = False) -> str:
     """One result value as a shopkeeper reads it: ₹25,784, 58, 3 kg, 12 Nov, Sunday."""
     if value is None:
@@ -1714,6 +1733,8 @@ def _display(column: str, value, row: dict, lang: str = "en", *, spoken: bool = 
     if low == "sale_date" and isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         return _short_day(value, lang)
     if low in {"hour", "sale_hour", "hour_of_day"} and isinstance(value, int) and 0 <= value <= 23:
+        if lang == "hi":
+            return _hour_hi(value)
         return f"{value % 12 or 12} {'AM' if value < 12 else 'PM'}"
     if low == "weekday_name" and lang == "hi" and str(value) in WEEKDAY_EN:
         return WEEKDAY_HI[WEEKDAY_EN.index(str(value))]
@@ -1724,6 +1745,28 @@ def _display(column: str, value, row: dict, lang: str = "en", *, spoken: bool = 
             return f"{text}%"
         return text
     return str(value).strip()
+
+
+def _drop_unit_after_placeholder(template: str, row: dict) -> str:
+    """"{discount_paise} paise" -> "{discount_paise}": the filled money value already says rupees.
+
+    Likewise "{hour} बजे" in Hindi, where the hour is filled as "शाम 6 बजे"."""
+    money_units = r"(?:paise|paisa|पैसे|पैसा|rupees?|रुपये|रुपए|rs\.?)(?![A-Za-z])"
+    hour_units = r"(?:बजे|baje|AM|PM|am|pm)(?![A-Za-z])"
+
+    def one(match: re.Match) -> str:
+        name = match.group(1)
+        whole = match.group(0)
+        if name not in row:
+            return whole
+        if _money_kind(name) is not None:
+            return re.sub(rf"^(\{{{re.escape(name)}\}})\s+{money_units}", r"\1", whole)
+        if name.lower() in {"hour", "sale_hour", "hour_of_day"}:
+            return re.sub(rf"^(\{{{re.escape(name)}\}})\s+{hour_units}", r"\1", whole)
+        return whole
+
+    pattern = r"\{([A-Za-z_][A-Za-z0-9_]*)\}(?:\s+\S+)?"
+    return re.sub(pattern, one, template)
 
 
 def _model_answer(template: str, rows: list[dict], question: str, span: tuple[date, date], lang: str) -> tuple[str, str]:
@@ -1738,6 +1781,7 @@ def _model_answer(template: str, rows: list[dict], question: str, span: tuple[da
     row = rows[0]
     label = _span_label(span, lang)
     template = " ".join((template or "").split())
+    template = _drop_unit_after_placeholder(template, row)
     names = re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", template)
     bare = re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", " ", template)
     usable = (
@@ -1815,12 +1859,25 @@ HEADERS_HI = {
     "Qty": "मात्रा",
     "Amount": "रकम",
     "Taxable": "कर योग्य",
+    "Previous": "पिछली अवधि",
+    "Current": "इस अवधि",
+    "Change": "बदलाव",
+}
+
+HEADERS_HINGLISH = {
+    "Previous": "Pichhli baar",
+    "Current": "Abhi",
+    "Change": "Farq",
 }
 
 
 def _header(column: str, lang: str = "en") -> str:
     english = _header_en(column)
-    return HEADERS_HI.get(english, english) if lang == "hi" else english
+    if lang == "hi":
+        return HEADERS_HI.get(english, english)
+    if lang == "hinglish":
+        return HEADERS_HINGLISH.get(english, english)
+    return english
 
 
 def _header_en(column: str) -> str:
