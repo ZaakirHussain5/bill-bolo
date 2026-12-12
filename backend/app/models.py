@@ -56,6 +56,9 @@ class Bill(Base):
         back_populates="bill",
         cascade="all, delete-orphan",
         order_by="BillLine.position",
+        # One extra SELECT ... WHERE bill_id IN (...) per batch of bills, never one per bill.
+        # Lazy loading here made /api/bills and /api/customers run ~600 queries on Neon.
+        lazy="selectin",
     )
 
 

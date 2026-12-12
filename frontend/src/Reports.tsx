@@ -74,6 +74,11 @@ const COPY: Record<
     stepShow: string;
     stepShowCard: string;
     stepFailed: string;
+    pathFast: string;
+    pathChecked: string;
+    rowsWord: string;
+    sampleNote: string;
+    paisaNote: string;
   }
 > = {
   en: {
@@ -139,6 +144,11 @@ const COPY: Record<
     stepShow: "Showing on the {tab} tab",
     stepShowCard: "Showing the answer on the report",
     stepFailed: "Could not finish",
+    pathFast: "Fast path",
+    pathChecked: "Checked SELECT",
+    rowsWord: "rows",
+    sampleNote: "sample bills included",
+    paisaNote: "Money in the query is paisa (100 = ₹1).",
   },
   hinglish: {
     sample: "Sample data",
@@ -203,6 +213,11 @@ const COPY: Record<
     stepShow: "{tab} tab par dikha rahe hain",
     stepShowCard: "Jawaab report par dikha rahe hain",
     stepFailed: "Poora nahi ho paya",
+    pathFast: "Fast path",
+    pathChecked: "Jaanchi hui SELECT",
+    rowsWord: "rows",
+    sampleNote: "sample bills shaamil",
+    paisaNote: "Query mein rakam paise mein hai (100 = ₹1).",
   },
   hi: {
     sample: "नमूना आँकड़े",
@@ -267,12 +282,57 @@ const COPY: Record<
     stepShow: "{tab} टैब पर दिखा रहे हैं",
     stepShowCard: "जवाब रिपोर्ट पर दिखा रहे हैं",
     stepFailed: "पूरा नहीं हो पाया",
+    pathFast: "तेज़ रास्ता",
+    pathChecked: "जाँची हुई SELECT",
+    rowsWord: "पंक्तियाँ",
+    sampleNote: "नमूना बिल शामिल",
+    paisaNote: "क्वेरी में रकम पैसे में है (100 = ₹1)।",
   },
 };
 
 type Turn = { id: number; question: string; answer?: AskAnswer; revealed: number };
 
 const ASK_OPEN_KEY = "billbolo.reports.askOpen";
+const THREAD_KEY = "billbolo.reports.thread.v1";
+const THREAD_KEEP = 6;
+
+type SavedThread = { thread: Turn[]; pinnedId: number | null };
+
+/** The last few answered questions and the pinned card, so a reload keeps them. */
+function readThread(): SavedThread {
+  try {
+    const raw = localStorage.getItem(THREAD_KEY);
+    if (!raw) return { thread: [], pinnedId: null };
+    const parsed = JSON.parse(raw) as Partial<SavedThread>;
+    const thread = (Array.isArray(parsed.thread) ? parsed.thread : [])
+      .filter(
+        (turn): turn is Turn =>
+          !!turn &&
+          typeof turn.id === "number" &&
+          typeof turn.question === "string" &&
+          !!turn.answer &&
+          Array.isArray(turn.answer.steps) &&
+          !!turn.answer.range &&
+          !!turn.answer.focus,
+      )
+      .slice(-THREAD_KEEP)
+      .map((turn) => ({ ...turn, revealed: turn.answer!.steps.length }));
+    const pinnedId =
+      typeof parsed.pinnedId === "number" && thread.some((turn) => turn.id === parsed.pinnedId) ? parsed.pinnedId : null;
+    return { thread, pinnedId };
+  } catch {
+    return { thread: [], pinnedId: null };
+  }
+}
+
+function storeThread(thread: Turn[], pinnedId: number | null) {
+  try {
+    const answered = thread.filter((turn) => turn.answer).slice(-THREAD_KEEP);
+    localStorage.setItem(THREAD_KEY, JSON.stringify({ thread: answered, pinnedId }));
+  } catch {
+    /* private mode or full storage */
+  }
+}
 
 function readAskOpen(): boolean {
   try {
@@ -293,15 +353,19 @@ function storeAskOpen(open: boolean) {
 export function Reports() {
   const { lang } = useLang();
   const t = COPY[lang];
-  const [preset, setPreset] = useState<ReportPreset>("last_month");
-  const [tab, setTab] = useState<Tab>("sales");
+  const [saved] = useState(readThread);
+  const savedPin = saved.thread.find((turn) => turn.id === saved.pinnedId)?.answer?.focus;
+  const [preset, setPreset] = useState<ReportPreset>(savedPin?.preset ?? "last_month");
+  const [tab, setTab] = useState<Tab>((savedPin?.tab as Tab | null | undefined) ?? "sales");
   const [report, setReport] = useState<ReportPayload | null>(null);
   const [askOpen, setAskOpen] = useState(readAskOpen);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [pinnedId, setPinnedId] = useState<number | null>(null);
+  const [pinnedId, setPinnedId] = useState<number | null>(saved.pinnedId);
   const panelRef = useRef<HTMLElement>(null);
-  const [thread, setThread] = useState<Turn[]>([]);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const spacerRef = useRef<HTMLDivElement>(null);
+  const [thread, setThread] = useState<Turn[]>(saved.thread);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [missed, setMissed] = useState(false);
@@ -309,7 +373,7 @@ export function Reports() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const presetRef = useRef(preset);
   const busyRef = useRef(false);
-  const idRef = useRef(1);
+  const idRef = useRef(Math.max(0, ...saved.thread.map((turn) => turn.id)) + 1);
   presetRef.current = preset;
   busyRef.current = busy;
 
@@ -331,7 +395,7 @@ export function Reports() {
     return () => {
       live = false;
     };
-  }, [preset]);
+  }, [preset, lang]);
 
   function setOpen(next: boolean, focus = true) {
     setAskOpen(next);
@@ -416,17 +480,51 @@ export function Reports() {
           return { ...turn, revealed: turn.revealed + 1 };
         }),
       );
-    }, 280);
+    }, 120);
     return () => window.clearTimeout(timer);
   }, [thread]);
 
   useEffect(() => {
+    storeThread(thread, pinnedId);
+  }, [thread, pinnedId]);
+
+  useEffect(() => {
     const pinned = thread.find((turn) => turn.id === pinnedId);
-    const name = pinned?.answer?.focus.highlight[0];
+    const names = pinned?.answer?.focus.highlight ?? [];
+    const name = names[0];
     if (!name) return;
-    const node = document.querySelector(`[data-highlight-row="${CSS.escape(name)}"]`);
-    node?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [pinnedId, report, tab, thread]);
+    const node = document.querySelector<HTMLElement>(`[data-highlight-row="${CSS.escape(name)}"]`);
+    if (!node) return;
+    // Other flashed rows in the same list (top customers, items) should show too when they fit.
+    const group = names
+      .map((each) => node.parentElement?.querySelector<HTMLElement>(`:scope > [data-highlight-row="${CSS.escape(each)}"]`) ?? null)
+      .filter((each): each is HTMLElement => each !== null);
+    const last = group.length ? group[group.length - 1] : node;
+    // The bottom nav floats over the page, and on a phone the Ask drawer sits above it.
+    // Reserve that space so the flashed row lands in the visible part, never under them.
+    const desktop = window.matchMedia("(min-width: 768px)").matches;
+    const drawer = !desktop && askOpen ? (panelRef.current?.getBoundingClientRect().height ?? 0) + 12 : 0;
+    const bottom = 104 + drawer;
+    // Bottom padding of a scrolling flex column does not add scroll room in Chrome,
+    // so a real spacer at the end of the page provides it.
+    if (spacerRef.current) spacerRef.current.style.height = `${bottom + 24}px`;
+    const marginTop = desktop ? 16 : 64;
+    for (const each of [node, last]) {
+      each.style.scrollMarginTop = `${marginTop}px`;
+      each.style.scrollMarginBottom = `${bottom}px`;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const scroller = pageRef.current;
+      const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      const first = node.getBoundingClientRect();
+      const end = last.getBoundingClientRect();
+      const room = view.bottom - Math.max(view.top, 0) - marginTop - bottom;
+      const fits = end.bottom - first.top <= room;
+      const above = first.top < Math.max(view.top, 0) + marginTop;
+      (fits && !above ? last : node).scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [pinnedId, report, tab, thread, askOpen]);
 
   const labels: Record<Tab, string> = {
     sales: t.sales,
@@ -440,7 +538,7 @@ export function Reports() {
   const highlight = pinned?.answer?.focus.highlight ?? [];
 
   return (
-    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto px-4 pb-28 md:px-6" data-testid="reports-page">
+    <div ref={pageRef} className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto px-4 pb-28 md:px-6" data-testid="reports-page">
       <div className="sticky top-0 z-30 -mx-4 flex flex-wrap items-center gap-2 bg-[#f4efe6]/95 px-4 pb-2 pt-1 backdrop-blur md:static md:mx-0 md:bg-transparent md:px-0 md:pb-0 md:backdrop-blur-none">
         {report?.sample ? (
           <span className="inline-flex h-7 items-center rounded-full bg-[#FFF4E2] px-2.5 text-[11px] font-bold uppercase tracking-wide text-[#8A5A12]" data-testid="sample-badge">
@@ -502,13 +600,21 @@ export function Reports() {
         </button>
       </div>
 
-      <div className="mt-3 flex min-h-0 flex-1 items-start gap-3">
+      <div className="mt-3 flex shrink-0 grow items-start gap-3">
         <div className="min-w-0 flex-1" data-testid={`panel-${tab}`}>
           {pinned ? (
             <AnswerCard
               answer={pinned.answer!}
               spokenLabel={t.spoken}
               howLabel={t.how}
+              howNote={
+                [
+                  pinned.answer!.path === "fast" ? t.pathFast : t.pathChecked,
+                  pinned.answer!.range.label,
+                  `${pinned.answer!.row_count} ${t.rowsWord}`,
+                  ...(pinned.answer!.sample ? [t.sampleNote] : []),
+                ].join(" · ") + `. ${t.paisaNote}`
+              }
               dismissLabel={t.dismiss}
               onDismiss={() => setPinnedId(null)}
               onSuggest={(question) => void submit(question)}
@@ -610,6 +716,7 @@ export function Reports() {
           </div>
         </aside>
       </div>
+      <div ref={spacerRef} aria-hidden className="shrink-0" data-testid="reports-spacer" />
     </div>
   );
 }
@@ -809,6 +916,7 @@ function AnswerCard({
   answer,
   spokenLabel,
   howLabel,
+  howNote,
   dismissLabel,
   onDismiss,
   onSuggest,
@@ -816,6 +924,7 @@ function AnswerCard({
   answer: AskAnswer;
   spokenLabel: string;
   howLabel: string;
+  howNote: string;
   dismissLabel: string;
   onDismiss: () => void;
   onSuggest: (question: string) => void;
@@ -877,10 +986,7 @@ function AnswerCard({
         <details className="mt-3" data-testid="how-i-got-this">
           <summary className="cursor-pointer text-[13px] font-bold">{howLabel}</summary>
           <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-xl bg-[#F6F1E8] p-2.5 font-mono text-[11px] leading-relaxed">{answer.sql}</pre>
-          <p className="mt-2 text-[12px] leading-snug text-ink-soft">
-            {answer.path === "fast" ? "Fast path" : "Checked SELECT"} · {answer.range.label} · {answer.row_count} rows
-            {answer.sample ? " · sample bills included" : ""}. Money in the query is paisa (100 = ₹1).
-          </p>
+          <p className="mt-2 text-[12px] leading-snug text-ink-soft">{howNote}</p>
         </details>
       ) : null}
       {answer.highlights.length > 0 ? (

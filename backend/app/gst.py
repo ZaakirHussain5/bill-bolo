@@ -37,20 +37,23 @@ def line_amounts(qty: Decimal, unit_price: Decimal, gst_rate: Decimal) -> dict[s
     """Split one GST-inclusive line.
 
     gross = qty × price, rounded to the paisa.
-    taxable = gross × 100 / (100 + rate), rounded half up.
-    tax = gross − taxable, so taxable + tax = gross exactly.
-    CGST is half the tax (half up); SGST is the remainder, so CGST + SGST = tax.
+    CGST = SGST = half of the GST in the price, each rounded half up, so the two
+    halves are always equal. taxable = gross − CGST − SGST, so the three add back
+    to gross exactly; an odd paisa sits in the taxable value, not in one tax.
     """
     gross = money(D(qty) * D(unit_price))
     rate = D(gst_rate)
     if rate == 0:
         taxable = gross
         tax = Decimal("0.00")
+        half = Decimal("0.00")
     else:
-        taxable = money(gross * Decimal(100) / (Decimal(100) + rate))
-        tax = money(gross - taxable)
-    cgst = money(tax / 2)
-    sgst = money(tax - cgst)
+        exact_taxable = gross * Decimal(100) / (Decimal(100) + rate)
+        half = money(exact_taxable * rate / Decimal(200))
+        tax = money(half * 2)
+        taxable = money(gross - tax)
+    cgst = half
+    sgst = half
     return {
         "gross": gross,
         "taxable": taxable,
@@ -126,19 +129,31 @@ def split_tax(amount: Decimal, gst_rate: Decimal | int | str, *, mode: str = "in
 
     Inclusive (the catalogue default): ``amount`` already contains GST.
     Exclusive: ``amount`` is the taxable value and GST is added on top.
-    ``tax_split`` ``igst`` puts the whole tax in IGST; otherwise it is halved into CGST and SGST,
-    with the odd paisa on SGST so the parts add back to the tax.
+    ``tax_split`` ``igst`` puts the whole tax in IGST. Otherwise CGST and SGST are each half
+    the rate on the taxable value, rounded half up on their own, so they are always equal.
+    Inclusive keeps the price (gross) fixed and lets the taxable value absorb the odd paisa;
+    exclusive keeps the taxable value fixed and the gross is taxable + CGST + SGST.
     """
     rate = D(gst_rate)
+    split_halves = tax_split != "igst" and rate != 0
     if mode == "exclusive":
         taxable = money(amount)
-        tax = money(taxable * rate / Decimal(100)) if rate else Decimal("0.00")
+        if not rate:
+            tax = Decimal("0.00")
+        elif split_halves:
+            tax = money(money(taxable * rate / Decimal(200)) * 2)
+        else:
+            tax = money(taxable * rate / Decimal(100))
         gross = money(taxable + tax)
     else:
         gross = money(amount)
         if rate == 0:
             taxable = gross
             tax = Decimal("0.00")
+        elif split_halves:
+            exact_taxable = gross * Decimal(100) / (Decimal(100) + rate)
+            tax = money(money(exact_taxable * rate / Decimal(200)) * 2)
+            taxable = money(gross - tax)
         else:
             taxable = money(gross * Decimal(100) / (Decimal(100) + rate))
             tax = money(gross - taxable)
@@ -148,7 +163,7 @@ def split_tax(amount: Decimal, gst_rate: Decimal | int | str, *, mode: str = "in
         igst = tax
     else:
         cgst = money(tax / 2)
-        sgst = money(tax - cgst)
+        sgst = cgst
         igst = Decimal("0.00")
     return {"gross": gross, "taxable": taxable, "tax": tax, "cgst": cgst, "sgst": sgst, "igst": igst}
 

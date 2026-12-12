@@ -41,7 +41,7 @@ def test_complete_order_finishes_without_a_question(client):
     assert "Parle-G" in body
     assert "Amul Taaza Milk" in body
     assert "₹178.00" in body
-    assert "₹1.53" in body
+    assert "₹1.52" in body
     assert "₹8.00" in body
     pdf = _pdf(outcome)
     assert pdf.filename == "Bill-1.pdf"

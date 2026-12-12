@@ -82,7 +82,9 @@ def list_customers(db, query: str = "") -> list[dict]:
     user_id = acting_user_id(db)
     needle = re.sub(r"\s+", " ", (query or "")).strip().lower()
     digits = re.sub(r"\D", "", needle)
-    rows = db.scalars(select(Bill).order_by(Bill.id.desc())).all()
+    owner = Bill.user_id.is_(None) if user_id is None else Bill.user_id == user_id
+    # Bill.lines loads with selectin, so this is a fixed number of queries however many bills there are.
+    rows = db.scalars(select(Bill).where(owner).order_by(Bill.id.desc())).all()
     groups: dict[str, dict] = {}
     for bill in rows:
         if not owns(bill, user_id):

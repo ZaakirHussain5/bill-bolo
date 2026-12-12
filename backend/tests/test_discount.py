@@ -24,9 +24,9 @@ def test_adjustments_reprice_before_tax_and_round(client):
     assert bill["discount_value"] == "10"
     assert bill["subtotal"] == "178.00"
     assert bill["discount_total"] == "17.80"
-    assert bill["taxable_total"] == "151.63"
+    assert bill["taxable_total"] == "151.62"
     assert bill["cgst_total"] == "4.29"
-    assert bill["sgst_total"] == "4.28"
+    assert bill["sgst_total"] == "4.29"
     assert bill["igst_total"] == "0.00"
     assert bill["gross_total"] == "160.20"
     assert bill["round_off"] == "-0.20"
@@ -86,7 +86,7 @@ def test_voice_discount_phrases(client):
     assert percent.json()["parsed"]["discount"] == {"kind": "percent", "value": "5"}
     assert percent.json()["bill"]["discount_kind"] == "percent"
     assert percent.json()["bill"]["discount_value"] == "5"
-    assert percent.json()["speech"] == "Discount 5 percent"
+    assert percent.json()["speech"] == "5 percent discount applied"
     assert percent.json()["bill"]["lines"]  # the sale is still there
 
     flat = client.post("/api/bill/utterance", json={"text": "20 rupaye discount"})

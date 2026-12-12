@@ -15,16 +15,30 @@ export function CustomersPage({
   const { t } = useLang();
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState<CustomerRecord[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    let live = true;
     const handle = window.setTimeout(() => {
       void api
         .customers(query)
-        .then(setRows)
-        .catch((error: unknown) => onError(error instanceof Error ? error.message : t.genericError));
+        .then((next) => {
+          if (!live) return;
+          setFailed(false);
+          setRows(next);
+        })
+        .catch((error: unknown) => {
+          if (!live) return;
+          setFailed(true);
+          onError(error instanceof Error ? error.message : t.customersFailed);
+        });
     }, 160);
-    return () => window.clearTimeout(handle);
-  }, [query, onError, t.genericError]);
+    return () => {
+      live = false;
+      window.clearTimeout(handle);
+    };
+  }, [query, onError, t.customersFailed, attempt]);
 
   return (
     <div className="min-h-0 w-full min-w-0 flex-1 overflow-y-auto px-4 pb-28 pt-2 md:px-6 lg:px-8" data-testid="customers-page">
@@ -38,8 +52,20 @@ export function CustomersPage({
           className="mt-4 h-12 w-full rounded-2xl border border-ink/10 bg-white px-4 text-[16px] outline-none focus:border-marigold"
           data-testid="customer-search"
         />
-        {rows === null ? (
-          <p className="mt-8 text-center text-[14px] text-ink-soft">{t.loading}</p>
+        {failed && rows === null ? (
+          <div className="mt-6 rounded-[28px] bg-white px-6 py-12 text-center shadow-paper" data-testid="customers-failed">
+            <p className="text-[18px] font-semibold">{t.customersFailed}</p>
+            <p className="mt-2 text-[14px] text-ink-soft">{t.loadFailedHint}</p>
+            <button
+              type="button"
+              onClick={() => setAttempt((n) => n + 1)}
+              className="mt-4 h-11 rounded-full bg-ink px-5 text-[14px] font-semibold text-cream"
+            >
+              {t.retry}
+            </button>
+          </div>
+        ) : rows === null ? (
+          <p className="mt-8 text-center text-[14px] text-ink-soft" role="status">{t.listLoading}</p>
         ) : rows.length === 0 ? (
           <div className="mt-6 rounded-[28px] bg-white px-6 py-12 text-center shadow-paper">
             <p className="text-[18px] font-semibold">{query.trim() ? t.noCustomerMatch : t.noCustomers}</p>

@@ -69,14 +69,23 @@ export function CustomerBar({
   }, [signature]);
 
   useEffect(() => {
+    // Suggestions are only needed once the customer panel is open. Opening the
+    // billing screen must never wait on (or fire) the customer lookup.
+    if (!expanded) return;
+    let live = true;
     const handle = window.setTimeout(() => {
       void api
         .customers(query)
-        .then(setRows)
+        .then((next) => {
+          if (live) setRows(next);
+        })
         .catch(() => undefined);
     }, 160);
-    return () => window.clearTimeout(handle);
-  }, [query]);
+    return () => {
+      live = false;
+      window.clearTimeout(handle);
+    };
+  }, [query, expanded]);
 
   useEffect(() => {
     function onDoc(event: PointerEvent) {

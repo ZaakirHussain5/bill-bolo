@@ -128,12 +128,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "hi": "टैक्स auto, CGST+SGST, या IGST होना चाहिए।",
     },
     "discount_percent": {
-        "en": "Discount {n} percent",
+        "en": "{n} percent discount applied",
         "hinglish": "{n} percent discount laga diya",
         "hi": "{n} प्रतिशत छूट लगा दी",
     },
     "discount_flat": {
-        "en": "Discount {n} rupees",
+        "en": "{n} rupees discount applied",
         "hinglish": "{n} rupaye discount laga diya",
         "hi": "{n} रुपये की छूट लगा दी",
     },

@@ -122,18 +122,31 @@ def get_or_create_demo_shop(db: Session) -> User:
         return existing
 
 
-def ensure_demo_shop_id() -> int:
-    """Open a short session, create the shop if needed, and return its id."""
-    from app.db import SessionLocal, init_db
+_demo_shop_cache: tuple[object, int] | None = None
 
-    if SessionLocal is None:
-        init_db()
-    assert SessionLocal is not None
-    db = SessionLocal()
+
+def ensure_demo_shop_id() -> int:
+    """Open a short session, create the shop if needed, and return its id.
+
+    The shared shop's id never changes, so each instance asks the database once per
+    engine and every later request skips the round trips.
+    """
+    global _demo_shop_cache
+    from app import db as dbmod
+
+    if dbmod.SessionLocal is None:
+        dbmod.init_db()
+    assert dbmod.SessionLocal is not None
+    cached = _demo_shop_cache
+    if cached is not None and cached[0] is dbmod.engine:
+        return cached[1]
+    db = dbmod.SessionLocal()
     try:
-        return get_or_create_demo_shop(db).id
+        shop_id = get_or_create_demo_shop(db).id
     finally:
         db.close()
+    _demo_shop_cache = (dbmod.engine, shop_id)
+    return shop_id
 
 
 def session_cookie_header(user_id: int, *, secure: bool) -> str:

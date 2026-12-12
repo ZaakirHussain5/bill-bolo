@@ -68,20 +68,65 @@ def init_db() -> None:
     if url.startswith("sqlite"):
         _prepare(engine)
         return
-    # Serverless cold starts can run this in several instances at once. A Postgres
-    # advisory lock lets one instance create, migrate and seed while the rest wait,
-    # then find the work done.
+    # Serverless cold starts can run this in several instances at once. When the
+    # database already carries this build's schema stamp, one query is enough and
+    # no instance waits on another. Otherwise a Postgres advisory lock lets one
+    # instance create, migrate and seed while the rest wait, then find the work done.
+    stamp = schema_stamp()
     with engine.connect() as lock_conn:
+        if _stamp_matches(lock_conn, stamp):
+            return
         lock_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": INIT_LOCK_KEY})
         lock_conn.commit()
         try:
-            _prepare(engine)
+            if not _stamp_matches(lock_conn, stamp):
+                _prepare(engine)
+                _write_stamp(stamp)
         finally:
             lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": INIT_LOCK_KEY})
             lock_conn.commit()
 
 
 INIT_LOCK_KEY = 7243019
+STAMP_KEY = "schema_stamp"
+
+
+def schema_stamp() -> str:
+    """A short hash of everything startup prepares: tables, column patches, the seed
+    catalogue and the sample-shop tag. A new build that changes any of them gets a
+    new stamp, so its first instance runs the full preparation once."""
+    import hashlib
+
+    from app.config import demo_reports_enabled
+    from app.sample_shop import TAG
+    from app.seed import CATALOGUE
+
+    parts = [
+        repr(sorted((t.name, sorted(c.name for c in t.columns)) for t in Base.metadata.sorted_tables)),
+        repr(COLUMN_PATCHES),
+        repr(CATALOGUE),
+        TAG if demo_reports_enabled() else "no-sample",
+    ]
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def _stamp_matches(conn, stamp: str) -> bool:
+    try:
+        value = conn.execute(text("SELECT value FROM settings WHERE key = :k"), {"k": STAMP_KEY}).scalar()
+    except Exception:  # noqa: BLE001 - no settings table yet on a new database
+        conn.rollback()
+        return False
+    conn.commit()
+    return value == stamp
+
+
+def _write_stamp(stamp: str) -> None:
+    from app.models import Setting
+
+    assert SessionLocal is not None
+    with SessionLocal() as db:
+        db.merge(Setting(key=STAMP_KEY, value=stamp))
+        db.commit()
 
 
 def _prepare(bound) -> None:

@@ -18,8 +18,9 @@ from zoneinfo import ZoneInfo
 import httpx
 import sqlglot
 from sqlglot import exp
-from sqlalchemy import select, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.pool import StaticPool
 
 from app.billing import _totals, acting_user_id
 from app.config import data_chat_model, env
@@ -29,6 +30,56 @@ from app.models import Bill, Item
 
 IST = ZoneInfo("Asia/Kolkata")
 ROW_CAP = 50
+# Questions run against an in-memory SQLite copy of the shop's frame (see _scratch).
+SCRATCH_DIALECT = "sqlite"
+WEEKDAY_EN = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+WEEKDAY_HI = ("सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार", "रविवार")
+# Words a shopkeeper may say for each weekday (0 = Monday), English, Hinglish and Hindi.
+WEEKDAY_WORDS = (
+    ("monday", "somvar", "somwar", "सोमवार"),
+    ("tuesday", "mangalvar", "mangalwar", "मंगलवार"),
+    ("wednesday", "budhvar", "budhwar", "बुधवार"),
+    ("thursday", "guruvar", "guruwar", "brihaspativar", "गुरुवार", "बृहस्पतिवार"),
+    ("friday", "shukravar", "shukrawar", "शुक्रवार"),
+    ("saturday", "shanivar", "shaniwar", "शनिवार"),
+    ("sunday", "ravivar", "raviwar", "itvaar", "itwar", "इतवार", "रविवार"),
+)
+MONTH_EN = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+MONTH_HI = (
+    "जनवरी", "फ़रवरी", "मार्च", "अप्रैल", "मई", "जून",
+    "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर",
+)
+# Month words in a question. "may" is left out on purpose: "may I see..." is not May.
+MONTH_WORDS = (
+    ("january", "jan", "जनवरी"),
+    ("february", "feb", "फरवरी", "फ़रवरी"),
+    ("march", "मार्च"),
+    ("april", "अप्रैल"),
+    ("मई",),
+    ("june", "जून"),
+    ("july", "जुलाई"),
+    ("august", "अगस्त"),
+    ("september", "sept", "सितंबर", "सितम्बर"),
+    ("october", "oct", "अक्टूबर"),
+    ("november", "nov", "नवंबर", "नवम्बर"),
+    ("december", "dec", "दिसंबर", "दिसम्बर"),
+)
+CLOCK_FUNCS = {
+    "now",
+    "localtime",
+    "localtimestamp",
+    "clock_timestamp",
+    "statement_timestamp",
+    "transaction_timestamp",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "getdate",
+    "sysdate",
+}
 ALLOWED_TABLES = {"shop_bills", "shop_lines", "shop_items"}
 BANNED_FUNCS = {
     "readfile",
@@ -147,6 +198,8 @@ class BillFact:
     bill_id: int
     sale_date: str
     hour: int
+    weekday: int
+    weekday_name: str
     is_open: int
     customer_name: str
     customer_state: str
@@ -164,6 +217,8 @@ class LineFact:
     bill_id: int
     sale_date: str
     hour: int
+    weekday: int
+    weekday_name: str
     name: str
     name_hi: str
     item_id: int | None
@@ -290,6 +345,8 @@ def build_frame(db: Session, user_id: int | None) -> Frame:
                 bill_id=bill.id,
                 sale_date=when.date().isoformat(),
                 hour=when.hour,
+                weekday=when.weekday(),
+                weekday_name=WEEKDAY_EN[when.weekday()],
                 is_open=1 if bill.status == "open" else 0,
                 customer_name=(bill.customer_name or "").strip(),
                 customer_state=bill.customer_state or "",
@@ -309,6 +366,8 @@ def build_frame(db: Session, user_id: int | None) -> Frame:
                     bill_id=bill.id,
                     sale_date=when.date().isoformat(),
                     hour=when.hour,
+                    weekday=when.weekday(),
+                    weekday_name=WEEKDAY_EN[when.weekday()],
                     name=line.name,
                     name_hi=line.name_hi or "",
                     item_id=line.item_id,
@@ -362,21 +421,66 @@ def ask(db: Session, question: str, preset: str = "last_month") -> dict:
     today = today_ist()
     span = range_from_question(question, today) or range_from_preset(preset, today)
     intent = match_intent(question, frame.items)
-    if intent == "stock":
-        speech = _stock_speech(lang)
-        return _refused(frame, span, "stock_not_tracked", speech, "", _fail_steps("fast", speech, 0))
-    if intent is not None:
-        return _fast(db, frame, intent, span, question, lang)
-    if not env("OPENAI_API_KEY"):
-        speech = _no_model_speech(lang)
-        return _refused(frame, span, "no_model", speech, "", _fail_steps("none", speech, 0))
-    return _model(db, frame, question, span, lang)
+    weekday = weekday_in(question) if intent != "weekday" else None
+    try:
+        if intent == "stock":
+            speech = _stock_speech(lang)
+            return _refused(frame, span, "stock_not_tracked", speech, "", _fail_steps("fast", speech, 0))
+        if intent is not None:
+            return _fast(db, frame, intent, span, question, lang, weekday=weekday)
+        if not env("OPENAI_API_KEY"):
+            speech = _no_model_speech(lang)
+            return _refused(frame, span, "no_model", speech, "", _fail_steps("none", speech, 0))
+        return _model(db, frame, question, span, lang)
+    finally:
+        _close_scratch(db)
+
+
+def weekday_in(question: str) -> int | None:
+    """The one weekday a question is about ("average bill on Sundays"), or None."""
+    text = _norm(question)
+    found = {
+        index
+        for index, words in enumerate(WEEKDAY_WORDS)
+        if any(re.search(rf"(?<![a-z]){re.escape(word)}", text) for word in words)
+    }
+    return found.pop() if len(found) == 1 else None
+
+
+def _month_in(text: str) -> int | None:
+    found = set()
+    for index, words in enumerate(MONTH_WORDS):
+        for word in words:
+            if re.search(rf"(?<![a-zऀ-ॿ]){re.escape(word)}(?![a-zऀ-ॿ])", text):
+                found.add(index + 1)
+    return found.pop() if len(found) == 1 else None
 
 
 def match_intent(question: str, items: list[ItemFact]) -> str | None:
     text = _norm(question)
+    if _has(
+        text,
+        (
+            "day of the week",
+            "day of week",
+            "days of the week",
+            "which weekday",
+            "best weekday",
+            "busiest weekday",
+            "hafte ka kaun",
+            "hafte ke kis din",
+            "hafte mein kis din",
+            "हफ्ते का कौन",
+            "हफ्ते के किस दिन",
+            "हफ़्ते के किस दिन",
+            "सप्ताह के किस दिन",
+        ),
+    ):
+        return "weekday"
     if _has(text, ("which day", "what day", "which date", "kis din", "किस दिन")):
         return None
+    if _has(text, ("discount", "chhoot", "chhut", "छूट", "डिस्काउंट")):
+        return "discount"
     if _has(text, ("running low", "low stock", "stock kam", "स्टॉक", "khatam ho", "what is low", "what's low", "whats low")):
         return "stock"
     if _has(text, ("sold the least", "the least", "least sold", "sabse kam", "सबसे कम", "slow moving", "slow-moving", "dheere bik", "धीरे बिक")):
@@ -385,6 +489,21 @@ def match_intent(question: str, items: list[ItemFact]) -> str | None:
         return "most"
     if _has(text, ("repeat customer", "repeat customers", "baar baar", "बार बार", "top 3 customer", "top 3 repeat")):
         return "repeat"
+    if _has(
+        text,
+        (
+            "top customer",
+            "top customers",
+            "best customers",
+            "biggest customers",
+            "top grahak",
+            "sabse bade customer",
+            "sabse bade grahak",
+            "सबसे बड़े ग्राहक",
+            "टॉप ग्राहक",
+        ),
+    ):
+        return "top"
     if _has(text, ("best customer", "sabse bada customer", "सबसे अच्छा ग्राहक", "best grahak")):
         return "best"
     if _has(text, ("average bill", "average sale", "avg bill", "औसत", "ausat")):
@@ -395,7 +514,23 @@ def match_intent(question: str, items: list[ItemFact]) -> str | None:
         return "item"
     if _has(text, ("gst", "cgst", "sgst", "igst", "टैक्स")) or text == "tax":
         return "gst"
-    if _has(text, ("sale", "sales", "बिक्री", "revenue", "kitna bika", "कितना बिका", "dikhao", "दिखाओ", "show me")):
+    if _has(
+        text,
+        (
+            "sale",
+            "sales",
+            "बिक्री",
+            "bikri",
+            "bikree",
+            "bikari",
+            "revenue",
+            "kitna bika",
+            "कितना बिका",
+            "dikhao",
+            "दिखाओ",
+            "show me",
+        ),
+    ):
         return "summary"
     return None
 
@@ -437,6 +572,14 @@ def range_from_question(question: str, today: date) -> tuple[date, date] | None:
         return _last_months(today, 1)
     if _has(text, ("this week", "is hafte", "is week", "इस हफ्ते", "इस सप्ताह")):
         return today - timedelta(days=today.weekday()), today
+    if _has(text, ("this month", "is mahine", "is mahina", "is month", "इस महीने", "इस माह")):
+        return today.replace(day=1), today
+    month = _month_in(text)
+    if month is not None:
+        year = today.year if month <= today.month else today.year - 1
+        start = date(year, month, 1)
+        end = min(_month_end(start), today)
+        return start, end
     if _has(text, ("today", "aaj ", " aaj", "आज")) or text in {"aaj", "आज", "today"}:
         return today, today
     return None
@@ -471,11 +614,24 @@ def validate_select(sql: str, dialect: str) -> str:
         name = (table.name or "").lower()
         if name not in ALLOWED_TABLES and name not in cte_names:
             raise SqlRejected(f"table {name or '?'} is not allowed")
+    clock_types = tuple(
+        getattr(exp, name)
+        for name in ("CurrentDate", "CurrentTime", "CurrentTimestamp", "CurrentDatetime")
+        if hasattr(exp, name)
+    )
     for node in tree.walk():
+        if clock_types and isinstance(node, clock_types):
+            raise SqlRejected("do not use the current date; the tables already hold only the chosen period")
+        if isinstance(node, exp.Literal) and node.is_string and str(node.this).strip().lower() in {"now", "today"}:
+            raise SqlRejected("do not use the current date; the tables already hold only the chosen period")
+        if isinstance(node, exp.Column) and not node.table and (node.name or "").lower() in CLOCK_FUNCS:
+            raise SqlRejected("do not use the current date; the tables already hold only the chosen period")
         if isinstance(node, exp.Func):
             called = {(node.sql_name() or "").lower(), (getattr(node, "name", "") or "").lower()}
             if called & BANNED_FUNCS:
                 raise SqlRejected("function is not allowed")
+            if called & CLOCK_FUNCS:
+                raise SqlRejected("do not use the current date; the tables already hold only the chosen period")
     tree = _cap_limit(tree)
     return tree.sql(dialect=dialect, pretty=True)
 
@@ -496,47 +652,87 @@ def _cap_limit(tree: exp.Select) -> exp.Expression:
     return tree
 
 
-def _fast(db: Session, frame: Frame, intent: str, span: tuple[date, date], question: str, lang: str) -> dict:
-    sql, label_col, value_col = _fast_sql(intent, span, question, frame)
+def _fast(
+    db: Session,
+    frame: Frame,
+    intent: str,
+    span: tuple[date, date],
+    question: str,
+    lang: str,
+    weekday: int | None = None,
+) -> dict:
+    sql, label_col, value_col = _fast_sql(intent, span, question, frame, weekday)
     rows = _run(db, frame, sql)
     day_rows: list[dict] = []
-    if intent == "summary" or intent == "average":
-        speech, headline = _summary_words(rows, span, lang, average=intent == "average")
-        day_sql, _, _ = _fast_sql("by_day", span, question, frame)
+    extra = _fast_metric_rows(db, frame, intent, span, weekday)
+    if intent == "weekday":
+        speech, headline = _weekday_words(rows, span, lang, lowest=_asks_lowest(question))
+        chart = _chart(rows, "weekday_name", "payable", lang)
+        table = _table(rows, ("weekday_name", "bills", "days", "payable"), lang)
+        used = rows
+        shown_sql = sql
+    elif intent == "summary" or intent == "average":
+        change = next((row for row in extra if "change_pct" in row), None)
+        speech, headline = _summary_words(
+            rows,
+            span,
+            lang,
+            average=intent == "average",
+            weekday=weekday,
+            change=change if _asks_compare(question) else None,
+        )
+        day_sql, _, _ = _fast_sql("by_day", span, question, frame, weekday)
         day_rows = _run(db, frame, day_sql)
-        chart = _chart(day_rows, "sale_date", "payable")
-        table = _table(day_rows, ("sale_date", "bills", "payable"))
+        chart = _chart(day_rows, "sale_date", "payable", lang)
+        table = _table(day_rows, ("sale_date", "bills", "payable"), lang)
         used = rows + day_rows
         shown_sql = sql
     elif intent == "by_day":
         speech, headline = _day_words(rows, span, lang)
-        chart = _chart(rows, "sale_date", "payable")
-        table = _table(rows, ("sale_date", "bills", "payable"))
+        chart = _chart(rows, "sale_date", "payable", lang)
+        table = _table(rows, ("sale_date", "bills", "payable"), lang)
+        used = rows
+        shown_sql = sql
+    elif intent == "discount":
+        speech, headline = _discount_words(rows, span, lang)
+        chart = None
+        table = _table(rows, ("discounted_bills", "bills", "discount"), lang)
         used = rows
         shown_sql = sql
     elif intent == "gst":
         speech, headline = _gst_words(rows, span, lang)
         chart = None
-        table = _table(rows, ("taxable", "cgst", "sgst", "igst", "gst"))
+        table = _table(rows, ("taxable", "cgst", "sgst", "igst", "gst"), lang)
         used = rows
         shown_sql = sql
     else:
         speech, headline = _ranked_words(intent, rows, span, lang)
-        chart = _chart(rows, label_col, value_col)
-        table = _table(rows, _columns_for(intent, rows))
+        chart = _chart(rows, label_col, value_col, lang)
+        table = _table(rows, _columns_for(intent, rows), lang)
         used = rows
         shown_sql = sql
-    extra = _fast_metric_rows(db, frame, intent, span)
+    if weekday is not None and intent not in {"summary", "average", "weekday"} and rows:
+        only = _copy(lang, f" ({WEEKDAY_EN[weekday]}s only)", f" (सिर्फ़ {WEEKDAY_HI[weekday]})", f" (sirf {WEEKDAY_EN[weekday]})")
+        speech = speech.rstrip() + only
+        headline = headline.rstrip() + only
     checked_rows = used + extra
     if not _numbers_ok(speech, checked_rows, question, span) or not _numbers_ok(headline, checked_rows, question, span):
         speech = _safe_speech(lang)
         headline = speech
-    highlights = _keep_highlights(_fast_highlights(intent, rows, extra, span, lang), checked_rows, question, span)
+    highlights = _keep_highlights(
+        _fast_highlights(intent, rows, extra, span, lang, weekday=weekday, compared=_asks_compare(question)),
+        checked_rows,
+        question,
+        span,
+    )
     views = {
+        "weekday": ["shop_bills"],
         "by_day": ["shop_bills"],
         "gst": ["shop_bills", "shop_lines"],
+        "discount": ["shop_bills"],
         "repeat": ["shop_bills"],
         "best": ["shop_bills"],
+        "top": ["shop_bills"],
     }.get(intent, ["shop_bills", "shop_lines"])
     tab = _tab_for(intent)
     row_count = len(day_rows) if intent in {"summary", "average"} else len(rows)
@@ -556,13 +752,27 @@ def _fast(db: Session, frame: Frame, intent: str, span: tuple[date, date], quest
     )
 
 
+def _period_frame(frame: Frame, span: tuple[date, date]) -> Frame:
+    """The frame cut to the chosen period. The model's tables hold nothing else,
+    so a SELECT that forgets the dates still answers for the labelled range."""
+    start, end = span[0].isoformat(), span[1].isoformat()
+    return Frame(
+        bills=[bill for bill in frame.bills if start <= bill.sale_date <= end],
+        lines=[line for line in frame.lines if start <= line.sale_date <= end],
+        items=frame.items,
+        skipped=frame.skipped,
+        sample=frame.sample,
+    )
+
+
 def _model(db: Session, frame: Frame, question: str, span: tuple[date, date], lang: str) -> dict:
-    dialect = _dialect(db)
+    dialect = SCRATCH_DIALECT
+    frame = _period_frame(frame, span)
     error = ""
     retries = 0
     for _attempt in range(2):
         try:
-            plan = _complete(question, dialect, error, lang)
+            plan = _complete(question, dialect, error, lang, span)
         except Exception:
             speech = _safe_speech(lang)
             return _refused(frame, span, "model_failed", speech, "", _fail_steps("model", speech, retries))
@@ -578,13 +788,11 @@ def _model(db: Session, frame: Frame, question: str, span: tuple[date, date], la
             retries += 1
             error = str(exc)[:400]
             continue
-        headline = str(plan.get("headline") or "").strip()
-        if not headline or not _numbers_ok(headline, rows, question, span):
-            headline = _safe_speech(lang)
+        speech, headline = _model_answer(str(plan.get("headline") or ""), rows, question, span, lang)
         chart = None
         if plan.get("chart") == "bar":
-            chart = _chart(rows, str(plan.get("label_column") or ""), str(plan.get("value_column") or ""))
-        table = _table(rows, tuple(rows[0].keys()) if rows else ())
+            chart = _chart(rows, str(plan.get("label_column") or ""), str(plan.get("value_column") or ""), lang)
+        table = _table(rows, tuple(rows[0].keys()) if rows else (), lang)
         highlights = _model_highlights(plan, rows, question, span)
         views = _views_in(sql)
         tab = _tab_for_sql(sql, question)
@@ -592,7 +800,7 @@ def _model(db: Session, frame: Frame, question: str, span: tuple[date, date], la
             frame,
             span,
             "sql",
-            headline,
+            speech,
             headline,
             table,
             chart,
@@ -606,9 +814,23 @@ def _model(db: Session, frame: Frame, question: str, span: tuple[date, date], la
     return _refused(frame, span, "not_safe", speech, "", _fail_steps("model", speech, retries))
 
 
-def _fast_sql(intent: str, span: tuple[date, date], question: str, frame: Frame) -> tuple[str, str, str]:
-    start, end = _q(span[0].isoformat()), _q(span[1].isoformat())
-    where = f"sale_date >= {start} AND sale_date <= {end}"
+def _fast_sql(
+    intent: str,
+    span: tuple[date, date],
+    question: str,
+    frame: Frame,
+    weekday: int | None = None,
+) -> tuple[str, str, str]:
+    where = _where(span, weekday)
+    if intent == "weekday":
+        direction = "ASC" if _asks_lowest(question) else "DESC"
+        sql = (
+            "SELECT weekday, weekday_name, COUNT(*) AS bills, COUNT(DISTINCT sale_date) AS days, "
+            "COALESCE(SUM(payable), 0) AS payable, "
+            "COALESCE(SUM(payable), 0) / COUNT(DISTINCT sale_date) AS per_day "
+            f"FROM shop_bills WHERE {where} GROUP BY weekday, weekday_name ORDER BY payable {direction}, weekday"
+        )
+        return sql, "weekday_name", "payable"
     if intent in {"summary", "average"}:
         sql = (
             "SELECT COUNT(*) AS bills, COALESCE(SUM(payable), 0) AS payable, "
@@ -624,6 +846,13 @@ def _fast_sql(intent: str, span: tuple[date, date], question: str, frame: Frame)
             f"FROM shop_bills WHERE {where} GROUP BY sale_date ORDER BY sale_date"
         )
         return sql, "sale_date", "payable"
+    if intent == "discount":
+        sql = (
+            "SELECT COALESCE(SUM(CASE WHEN discount > 0 THEN 1 ELSE 0 END), 0) AS discounted_bills, "
+            "COUNT(*) AS bills, COALESCE(SUM(discount), 0) AS discount "
+            f"FROM shop_bills WHERE {where}"
+        )
+        return sql, "discount", "discount"
     if intent == "gst":
         sql = (
             "SELECT COALESCE(SUM(taxable), 0) AS taxable, COALESCE(SUM(cgst), 0) AS cgst, "
@@ -640,8 +869,8 @@ def _fast_sql(intent: str, span: tuple[date, date], question: str, frame: Frame)
             f"HAVING COALESCE(SUM(amount), 0) > 0 ORDER BY amount {direction} LIMIT 5"
         )
         return sql, "name", "amount"
-    if intent in {"repeat", "best"}:
-        limit = 3 if intent == "repeat" else 1
+    if intent in {"repeat", "best", "top"}:
+        limit = {"repeat": 3, "best": 1, "top": 5}[intent]
         having = "COUNT(*) >= 2" if intent == "repeat" else "COUNT(*) >= 1"
         sql = (
             "SELECT customer_name, COUNT(*) AS bills, COALESCE(SUM(payable), 0) AS payable "
@@ -658,53 +887,65 @@ def _fast_sql(intent: str, span: tuple[date, date], question: str, frame: Frame)
     return sql, "name", "amount"
 
 
-def _run(db: Session, frame: Frame, sql: str) -> list[dict]:
-    dialect = _dialect(db)
-    checked = validate_select(sql, dialect)
-    bind = db.get_bind()
-    conn = bind.connect()
+def _scratch(db: Session, frame: Frame):
+    """A private in-memory SQLite copy of this shop's frame, loaded once per question.
+
+    Every answer runs one to five SELECTs. Running them on Neon meant creating and
+    filling temp tables over the network for each one; here they never leave the
+    function. The copy holds only this shop's priced rows, so a SELECT cannot
+    reach another shop, a user, or WhatsApp data even in principle.
+    """
+    slots = db.info.setdefault("report_scratch", {})
+    slot = slots.get(id(frame))
+    if slot is not None and slot[0] is frame:
+        return slot[1]
+    _close_scratch(db)
+    slots = db.info.setdefault("report_scratch", {})
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    conn = engine.connect()
     try:
-        _reset_read_only(conn, dialect)
-        _drop_temp(conn)
         _create_temp(conn)
         _insert_frame(conn, frame)
         conn.commit()
-        if dialect == "postgres":
-            conn.exec_driver_sql("BEGIN READ ONLY")
-            conn.exec_driver_sql("SET LOCAL statement_timeout = '2s'")
-            try:
-                result = conn.execute(text(checked))
-                rows = [dict(row) for row in result.mappings().all()]
-            finally:
-                conn.exec_driver_sql("ROLLBACK")
-        else:
-            raw = _dbapi(conn)
-            deadline = time.monotonic() + 2
-
-            def _progress() -> int:
-                return 1 if time.monotonic() > deadline else 0
-
-            if hasattr(raw, "set_progress_handler"):
-                raw.set_progress_handler(_progress, 10000)
-            conn.exec_driver_sql("PRAGMA query_only = ON")
-            try:
-                result = conn.execute(text(checked))
-                rows = [dict(row) for row in result.mappings().all()]
-            finally:
-                conn.exec_driver_sql("PRAGMA query_only = OFF")
-                if hasattr(raw, "set_progress_handler"):
-                    raw.set_progress_handler(None, 0)
-        conn.commit()
-        _drop_temp(conn)
-        conn.commit()
-        return rows
-    finally:
+    except Exception:
         conn.close()
+        engine.dispose()
+        raise
+    slots[id(frame)] = (frame, conn, engine)
+    return conn
 
 
-def _dialect(db: Session) -> str:
-    name = db.get_bind().dialect.name
-    return "postgres" if name.startswith("postgres") else "sqlite"
+def _close_scratch(db: Session) -> None:
+    slots = db.info.pop("report_scratch", None) or {}
+    for _frame, conn, engine in slots.values():
+        try:
+            conn.close()
+        finally:
+            engine.dispose()
+
+
+def _run(db: Session, frame: Frame, sql: str) -> list[dict]:
+    checked = validate_select(sql, SCRATCH_DIALECT)
+    conn = _scratch(db, frame)
+    raw = _dbapi(conn)
+    deadline = time.monotonic() + 2
+
+    def _progress() -> int:
+        return 1 if time.monotonic() > deadline else 0
+
+    if hasattr(raw, "set_progress_handler"):
+        raw.set_progress_handler(_progress, 10000)
+    conn.exec_driver_sql("PRAGMA query_only = ON")
+    try:
+        result = conn.execute(text(checked))
+        rows = [dict(row) for row in result.mappings().all()]
+    finally:
+        conn.rollback()
+        conn.exec_driver_sql("PRAGMA query_only = OFF")
+        conn.commit()
+        if hasattr(raw, "set_progress_handler"):
+            raw.set_progress_handler(None, 0)
+    return rows
 
 
 def _dbapi(conn):
@@ -712,23 +953,15 @@ def _dbapi(conn):
     return getattr(raw, "dbapi_connection", raw)
 
 
-def _reset_read_only(conn, dialect: str) -> None:
-    if dialect == "sqlite":
-        conn.exec_driver_sql("PRAGMA query_only = OFF")
-
-
-def _drop_temp(conn) -> None:
-    for name in ("shop_lines", "shop_bills", "shop_items"):
-        conn.exec_driver_sql(f"DROP TABLE IF EXISTS {name}")
-
-
 def _create_temp(conn) -> None:
     conn.exec_driver_sql(
         """
-        CREATE TEMP TABLE shop_bills (
+        CREATE TABLE shop_bills (
             bill_id INTEGER,
             sale_date TEXT,
             hour INTEGER,
+            weekday INTEGER,
+            weekday_name TEXT,
             is_open INTEGER,
             customer_name TEXT,
             customer_state TEXT,
@@ -744,10 +977,12 @@ def _create_temp(conn) -> None:
     )
     conn.exec_driver_sql(
         """
-        CREATE TEMP TABLE shop_lines (
+        CREATE TABLE shop_lines (
             bill_id INTEGER,
             sale_date TEXT,
             hour INTEGER,
+            weekday INTEGER,
+            weekday_name TEXT,
             name TEXT,
             name_hi TEXT,
             item_id INTEGER,
@@ -765,7 +1000,7 @@ def _create_temp(conn) -> None:
     )
     conn.exec_driver_sql(
         """
-        CREATE TEMP TABLE shop_items (
+        CREATE TABLE shop_items (
             item_id INTEGER,
             name TEXT,
             name_hi TEXT,
@@ -783,9 +1018,9 @@ def _insert_frame(conn, frame: Frame) -> None:
     if frame.bills:
         conn.execute(
             text(
-                "INSERT INTO shop_bills (bill_id, sale_date, hour, is_open, customer_name, customer_state, "
+                "INSERT INTO shop_bills (bill_id, sale_date, hour, weekday, weekday_name, is_open, customer_name, customer_state, "
                 "payable, discount, taxable, cgst, sgst, igst, round_off) VALUES "
-                "(:bill_id, :sale_date, :hour, :is_open, :customer_name, :customer_state, "
+                "(:bill_id, :sale_date, :hour, :weekday, :weekday_name, :is_open, :customer_name, :customer_state, "
                 ":payable, :discount, :taxable, :cgst, :sgst, :igst, :round_off)"
             ),
             [bill.__dict__ for bill in frame.bills],
@@ -793,9 +1028,9 @@ def _insert_frame(conn, frame: Frame) -> None:
     if frame.lines:
         conn.execute(
             text(
-                "INSERT INTO shop_lines (bill_id, sale_date, hour, name, name_hi, item_id, category, unit, "
+                "INSERT INTO shop_lines (bill_id, sale_date, hour, weekday, weekday_name, name, name_hi, item_id, category, unit, "
                 "qty_milli, amount, gst_rate, taxable, cgst, sgst, igst) VALUES "
-                "(:bill_id, :sale_date, :hour, :name, :name_hi, :item_id, :category, :unit, "
+                "(:bill_id, :sale_date, :hour, :weekday, :weekday_name, :name, :name_hi, :item_id, :category, :unit, "
                 ":qty_milli, :amount, :gst_rate, :taxable, :cgst, :sgst, :igst)"
             ),
             [line.__dict__ for line in frame.lines],
@@ -822,20 +1057,40 @@ def _insert_frame(conn, frame: Frame) -> None:
         )
 
 
-def _complete(question: str, dialect: str, error: str, lang: str) -> dict:
+def _complete(question: str, dialect: str, error: str, lang: str, span: tuple[date, date] | None = None) -> dict:
+    language = {"hi": "Hindi (Devanagari)", "hinglish": "Hinglish (Hindi in Latin letters)"}.get(lang, "English")
+    if span is not None:
+        period = (
+            f"The tables hold only sales from {span[0].isoformat()} to {span[1].isoformat()} "
+            f"({_span_label(span, 'en')}), the period the shopkeeper picked. They are already filtered: "
+            "do not add your own date filter for that period, and never use CURRENT_DATE, NOW, date('now') "
+            "or any other clock function. The period was already read from the question: words such as "
+            "'last month', 'this month', 'this week', 'today', 'pichle mahine', 'is mahine', 'पिछले महीने', "
+            "'इस महीने' or a month name mean exactly this loaded period, so answer for it. Only when the "
+            "question needs a comparison with another period, set answerable false and say which period is loaded. "
+        )
+    else:
+        period = ""
     system = (
         "You write one SELECT for a kirana shop's own sales. "
         f"Dialect: {dialect}. "
         "Tables, already limited to this shop: "
-        "shop_bills(bill_id, sale_date, hour, is_open, customer_name, customer_state, payable, discount, taxable, cgst, sgst, igst, round_off), "
-        "shop_lines(bill_id, sale_date, hour, name, name_hi, item_id, category, unit, qty_milli, amount, gst_rate, taxable, cgst, sgst, igst), "
+        "shop_bills(bill_id, sale_date, hour, weekday, weekday_name, is_open, customer_name, customer_state, payable, discount, taxable, cgst, sgst, igst, round_off), "
+        "shop_lines(bill_id, sale_date, hour, weekday, weekday_name, name, name_hi, item_id, category, unit, qty_milli, amount, gst_rate, taxable, cgst, sgst, igst), "
         "shop_items(item_id, name, name_hi, category, unit, price, gst_rate, active). "
-        "sale_date is YYYY-MM-DD text. Compare it with <= and >=. "
+        + period
+        + "sale_date is YYYY-MM-DD text. weekday is 0 for Monday through 6 for Sunday; weekday_name is the English day name. "
         "payable, amount, taxable, cgst, sgst, igst, discount, round_off and price are integer paisa (100 paisa = 1 rupee). "
+        "Keep money in paisa: never divide by 100, and name every money column you return with the suffix _paise, "
+        "for example sales_paise. Counts are plain integers. "
         "qty_milli is the quantity times 1000. "
-        "Empty customer_name is a walk-in. Do not use any other table, schema, or function. "
+        "Empty customer_name is a walk-in, not a customer: leave walk-ins out when ranking or counting customers. "
+        "Do not use any other table, schema, or function. "
         "If these columns cannot answer, set answerable false, sql to an empty string, and reason to a short sentence with no invented figure. "
-        f"Write headline in {lang}, using only numbers you expect the query to return. "
+        f"headline is the answer itself in {language}, one short sentence, not a restatement of the question. "
+        "You do not know the results, so never write a figure in it: put placeholders in curly braces with a result column "
+        "name from the first result row, and {period} for the period. Example: "
+        "'Your top customer in {period} was {customer_name}, with {sales_paise} across {bill_count} bills.' "
         "chart is bar or none. label_column and value_column are result column names."
     )
     if error:
@@ -1021,36 +1276,198 @@ def _weeks(days: list[dict]) -> list[dict]:
     for rows in groups.values():
         start = _day(rows[0]["date"])
         end = _day(rows[-1]["date"])
-        label = f"{start.day} {end.strftime('%b')}" if start == end else f"{start.day}–{end.day} {end.strftime('%b')}"
+        month = _month_short(end, current_lang())
+        label = f"{start.day} {month}" if start == end else f"{start.day}–{end.day} {month}"
         out.append({"label": label, "payable": sum(row["payable"] for row in rows), "bills": sum(row["bills"] for row in rows)})
     return out
 
 
-def _summary_words(rows: list[dict], span: tuple[date, date], lang: str, *, average: bool) -> tuple[str, str]:
+def _summary_words(
+    rows: list[dict],
+    span: tuple[date, date],
+    lang: str,
+    *,
+    average: bool,
+    weekday: int | None = None,
+    change: dict | None = None,
+) -> tuple[str, str]:
+    label = _span_label(span, lang)
     if not rows or int(rows[0].get("bills") or 0) == 0:
-        line = _empty_speech(span, lang)
+        line = _empty_speech(span, lang, weekday)
         return line, line
     payable = int(rows[0]["payable"])
     bills = int(rows[0]["bills"])
     amount = speech_amount(payable)
+    day_en = f"{WEEKDAY_EN[weekday]}s" if weekday is not None else ""
+    day_hi = WEEKDAY_HI[weekday] if weekday is not None else ""
     if average:
         avg = int(rows[0].get("average") or 0)
         avg_text = speech_amount(avg)
-        if lang == "hi":
-            line = f"औसत बिल {avg_text} रुपये है, {bills} बिलों में।"
-        elif lang == "hinglish":
-            line = f"Average bill {avg_text} rupees hai, {bills} bills mein."
-        else:
-            line = f"The average bill is {avg_text} rupees, across {bills} bills."
-        return line, f"Average {rupee_from_paise(avg)} · {bills} bills"
-    if lang == "hi":
-        spoken = f"{_span_label(span)} की बिक्री {amount} रुपये है, {bills} बिलों से।"
-    elif lang == "hinglish":
-        spoken = f"{_span_label(span)} ki sale {amount} rupees hai, {bills} bills se."
+        if weekday is not None:
+            spoken = _copy(
+                lang,
+                f"On {day_en} in {label}, the average bill was {avg_text} rupees, across {bills} bills.",
+                f"{label} में {day_hi} को औसत बिल {avg_text} रुपये रहा, {bills} बिलों में।",
+                f"{label} mein {WEEKDAY_EN[weekday]} ko average bill {avg_text} rupees raha, {bills} bills mein.",
+            )
+            headline = _copy(
+                lang,
+                f"Average {day_en[:-1]} bill {rupee_from_paise(avg)} · {bills} bills",
+                f"{day_hi} का औसत बिल {rupee_from_paise(avg)} · {bills} बिल",
+                f"{WEEKDAY_EN[weekday]} ka average bill {rupee_from_paise(avg)} · {bills} bills",
+            )
+            return spoken, headline
+        spoken = _copy(
+            lang,
+            f"The average bill in {label} was {avg_text} rupees, across {bills} bills.",
+            f"{label} में औसत बिल {avg_text} रुपये रहा, {bills} बिलों में।",
+            f"{label} mein average bill {avg_text} rupees raha, {bills} bills mein.",
+        )
+        headline = _copy(
+            lang,
+            f"Average bill {rupee_from_paise(avg)} · {bills} bills",
+            f"औसत बिल {rupee_from_paise(avg)} · {bills} बिल",
+            f"Average bill {rupee_from_paise(avg)} · {bills} bills",
+        )
+        return spoken, headline
+    if weekday is not None:
+        spoken = _copy(
+            lang,
+            f"{day_en} in {label} brought {amount} rupees, from {bills} bills.",
+            f"{label} में {day_hi} की बिक्री {amount} रुपये रही, {bills} बिलों से।",
+            f"{label} mein {WEEKDAY_EN[weekday]} ki sale {amount} rupees rahi, {bills} bills se.",
+        )
     else:
-        spoken = f"{_span_label(span)} sales were {amount} rupees, from {bills} bills."
+        spoken = _copy(
+            lang,
+            f"{label} sales were {amount} rupees, from {bills} bills.",
+            f"{label} की बिक्री {amount} रुपये है, {bills} बिलों से।",
+            f"{label} ki sale {amount} rupees hai, {bills} bills se.",
+        )
+    if change is not None:
+        pct = str(change.get("change_pct") or "0")
+        prev = _span_label(_prev_month(span), lang)
+        prev_amount = speech_amount(int(change.get("previous_pay") or 0))
+        if pct == "0":
+            tail = _copy(lang, f" That is level with {prev}.", f" यह {prev} के बराबर है।", f" Yeh {prev} ke barabar hai.")
+        elif pct.startswith("-"):
+            tail = _copy(
+                lang,
+                f" That is down {pct[1:]}% from {prev}, which had {prev_amount} rupees.",
+                f" यह {prev} से {pct[1:]}% कम है, तब {prev_amount} रुपये थे।",
+                f" Yeh {prev} se {pct[1:]}% kam hai, tab {prev_amount} rupees the.",
+            )
+        else:
+            tail = _copy(
+                lang,
+                f" That is up {pct}% from {prev}, which had {prev_amount} rupees.",
+                f" यह {prev} से {pct}% ज़्यादा है, तब {prev_amount} रुपये थे।",
+                f" Yeh {prev} se {pct}% zyada hai, tab {prev_amount} rupees the.",
+            )
+        spoken += tail
+        sign = "+" if not pct.startswith("-") and pct != "0" else ""
+        headline = _copy(
+            lang,
+            f"{label}: {rupee_from_paise(payable)} · {sign}{pct}% vs {prev}",
+            f"{label}: {rupee_from_paise(payable)} · {prev} से {sign}{pct}%",
+            f"{label}: {rupee_from_paise(payable)} · {prev} se {sign}{pct}%",
+        )
+        return spoken, headline
     headline = spoken.replace(amount, rupee_from_paise(payable)).replace(" rupees", "").replace(" रुपये", "")
     return spoken, headline
+
+
+def _weekday_words(rows: list[dict], span: tuple[date, date], lang: str, *, lowest: bool) -> tuple[str, str]:
+    if not rows:
+        line = _empty_speech(span, lang)
+        return line, line
+    top = rows[0]
+    label = _span_label(span, lang)
+    index = int(top["weekday"])
+    amount = speech_amount(int(top["payable"]))
+    bills = int(top["bills"])
+    if lowest:
+        spoken = _copy(
+            lang,
+            f"{WEEKDAY_EN[index]} was the slowest day of the week in {label}: {amount} rupees from {bills} bills.",
+            f"{label} में हफ्ते का सबसे धीमा दिन {WEEKDAY_HI[index]} रहा: {amount} रुपये, {bills} बिल।",
+            f"{label} mein hafte ka sabse slow din {WEEKDAY_EN[index]} raha: {amount} rupees, {bills} bills.",
+        )
+    else:
+        spoken = _copy(
+            lang,
+            f"{WEEKDAY_EN[index]} was the best day of the week in {label}: {amount} rupees from {bills} bills.",
+            f"{label} में हफ्ते का सबसे अच्छा दिन {WEEKDAY_HI[index]} रहा: {amount} रुपये, {bills} बिल।",
+            f"{label} mein hafte ka sabse achha din {WEEKDAY_EN[index]} raha: {amount} rupees, {bills} bills.",
+        )
+    day = WEEKDAY_HI[index] if lang == "hi" else WEEKDAY_EN[index]
+    unit = "बिल" if lang == "hi" else "bills"
+    return spoken, f"{day} · {rupee_from_paise(int(top['payable']))} · {bills} {unit}"
+
+
+def _weekday_highlights(rows: list[dict], span: tuple[date, date], lang: str) -> list[dict]:
+    if not rows:
+        return []
+    top = rows[0]
+    index = int(top["weekday"])
+    days = int(top.get("days") or 0)
+    per_day = rupee_from_paise(int(top.get("per_day") or 0))
+    label = _span_label(span, lang)
+    out = [
+        {
+            "kind": "explanation",
+            "text": _copy(
+                lang,
+                f"{label} had {days} {WEEKDAY_EN[index]}s with sales, about {per_day} each.",
+                f"{label} में बिक्री वाले {days} {WEEKDAY_HI[index]} थे, हर एक पर लगभग {per_day}।",
+                f"{label} mein sale wale {days} {WEEKDAY_EN[index]} the, har ek par lagbhag {per_day}.",
+            ),
+            "question": "",
+        }
+    ]
+    follow = _copy(
+        lang,
+        f"What is the average bill on {WEEKDAY_EN[index]}s?",
+        f"{WEEKDAY_HI[index]} को औसत बिल कितना है?",
+        f"{WEEKDAY_EN[index]} ko average bill kitna hai?",
+    )
+    out.append({"kind": "suggestion", "text": follow, "question": f"What is the average bill on {WEEKDAY_EN[index]}s?"})
+    return out
+
+
+def _asks_lowest(question: str) -> bool:
+    text = _norm(question)
+    return _has(text, ("lowest", "least", "worst", "slowest", "sabse kam", "सबसे कम", "kam bikri", "slow"))
+
+
+def _asks_compare(question: str) -> bool:
+    text = _norm(question)
+    return _has(
+        text,
+        (
+            "compare",
+            "compared",
+            " vs",
+            "versus",
+            "than last",
+            "growth",
+            "grew",
+            "up or down",
+            "se zyada",
+            "se kam",
+            "mukable",
+            "muqable",
+            "mukabla",
+            "tulna",
+            "तुलना",
+            "मुकाबले",
+        ),
+    )
+
+
+def _prev_month(span: tuple[date, date]) -> tuple[date, date]:
+    prev_end = span[0] - timedelta(days=1)
+    return prev_end.replace(day=1), prev_end
 
 
 def _day_words(rows: list[dict], span: tuple[date, date], lang: str) -> tuple[str, str]:
@@ -1074,6 +1491,19 @@ def _ranked_words(intent: str, rows: list[dict], span: tuple[date, date], lang: 
     if not rows:
         line = _empty_speech(span, lang)
         return line, line
+    if intent == "top":
+        label = _span_label(span, lang)
+        joined = " · ".join(f"{row['customer_name']} {rupee_from_paise(int(row['payable']))}" for row in rows[:3])
+        spoken = _copy(
+            lang,
+            f"Top customers in {label}: ",
+            f"{label} के सबसे बड़े ग्राहक: ",
+            f"{label} ke top customers: ",
+        ) + ", ".join(
+            f"{row['customer_name']} {speech_amount(int(row['payable']))} {'रुपये' if lang == 'hi' else 'rupees'}"
+            for row in rows[:3]
+        ) + ("।" if lang == "hi" else ".")
+        return spoken, joined
     if intent in {"repeat", "best"}:
         joined = ", ".join(f"{row['customer_name']} ({rupee_from_paise(int(row['payable']))})" for row in rows)
         if lang == "hi":
@@ -1099,59 +1529,179 @@ def _ranked_words(intent: str, rows: list[dict], span: tuple[date, date], lang: 
     return spoken, headline
 
 
-def _chart(rows: list[dict], label_col: str, value_col: str) -> dict | None:
+def _money_kind(column: str) -> str | None:
+    """paise, rupees, or None for a result column, judged by its name."""
+    low = (column or "").lower()
+    if low in MONEY_COLUMNS or low.endswith("paise") or low.endswith("paisa"):
+        return "paise"
+    if "rupee" in low or low.endswith("_rs") or low.endswith("_inr"):
+        return "rupees"
+    return None
+
+
+def _as_decimal(value) -> Decimal | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, Decimal)):
+        return Decimal(value)
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, str) and re.fullmatch(r"-?\d+(?:\.\d+)?", value.strip()):
+        return Decimal(value.strip())
+    return None
+
+
+def _plain_number(value: Decimal) -> str:
+    if value == value.to_integral_value():
+        whole = int(value)
+        return ("-" if whole < 0 else "") + _group(abs(whole))
+    rounded = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    text = f"{abs(rounded):.2f}".rstrip("0").rstrip(".")
+    whole, _, frac = text.partition(".")
+    out = _group(int(whole)) + (f".{frac}" if frac else "")
+    return ("-" if rounded < 0 else "") + out
+
+
+def _value_paise(column: str, value) -> int | None:
+    number = _as_decimal(value)
+    kind = _money_kind(column)
+    if number is None or kind is None:
+        return None
+    if kind == "rupees":
+        number = number * 100
+    return int(number.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _display(column: str, value, row: dict, lang: str = "en", *, spoken: bool = False) -> str:
+    """One result value as a shopkeeper reads it: ₹25,784, 58, 3 kg, 12 Nov, Sunday."""
+    if value is None:
+        return "—"
+    low = (column or "").lower()
+    paise_value = _value_paise(column, value)
+    if paise_value is not None:
+        if spoken:
+            word = "रुपये" if lang == "hi" else "rupees"
+            return f"{speech_amount(paise_value)} {word}"
+        return rupee_from_paise(paise_value)
+    if low == "qty_milli" and _as_decimal(value) is not None:
+        return qty_from_milli(int(_as_decimal(value)), str(row.get("unit") or ""))
+    if low == "sale_date" and isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return _short_day(value, lang)
+    if low in {"hour", "sale_hour", "hour_of_day"} and isinstance(value, int) and 0 <= value <= 23:
+        return f"{value % 12 or 12} {'AM' if value < 12 else 'PM'}"
+    if low == "weekday_name" and lang == "hi" and str(value) in WEEKDAY_EN:
+        return WEEKDAY_HI[WEEKDAY_EN.index(str(value))]
+    number = _as_decimal(value)
+    if number is not None:
+        text = _plain_number(number)
+        if any(part in low for part in ("pct", "percent", "share")):
+            return f"{text}%"
+        return text
+    return str(value).strip()
+
+
+def _model_answer(template: str, rows: list[dict], question: str, span: tuple[date, date], lang: str) -> tuple[str, str]:
+    """Fill the model's headline placeholders with formatted values from the first row.
+
+    The model writes no figures itself. A headline with a stray number, an unknown
+    placeholder, or none at all gives way to a plain answer built from the row.
+    """
+    if not rows:
+        line = _empty_speech(span, lang)
+        return line, line
+    row = rows[0]
+    label = _span_label(span, lang)
+    template = " ".join((template or "").split())
+    names = re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", template)
+    bare = re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", " ", template)
+    usable = (
+        bool(names)
+        and all(name == "period" or name in row for name in names)
+        and _numbers_ok(bare, [], question, span)
+        and "{" not in bare
+        and "}" not in bare
+    )
+    if usable:
+        def fill(spoken: bool) -> str:
+            def one(match: re.Match) -> str:
+                name = match.group(1)
+                if name == "period":
+                    return label
+                return _display(name, row.get(name), row, lang, spoken=spoken)
+
+            return re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", one, template)
+
+        return fill(True), fill(False)
+    parts = [_display(column, value, row, lang) for column, value in row.items() if value is not None and value != ""]
+    spoken_parts = [_display(column, value, row, lang, spoken=True) for column, value in row.items() if value is not None and value != ""]
+    headline = f"{label}: " + " · ".join(parts[:4])
+    speech = f"{label}: " + ", ".join(spoken_parts[:4])
+    return speech, headline
+
+
+def _chart(rows: list[dict], label_col: str, value_col: str, lang: str = "en") -> dict | None:
     if not rows or label_col not in rows[0] or value_col not in rows[0]:
         return None
     points = []
     for row in rows[:31]:
-        raw = int(row[value_col] or 0)
-        if value_col in MONEY_COLUMNS:
-            display = rupee_from_paise(raw)
-            value = raw
-        elif value_col == "qty_milli":
-            display = qty_from_milli(raw, str(row.get("unit") or ""))
-            value = raw
+        raw_value = row[value_col]
+        money = _value_paise(value_col, raw_value)
+        if money is not None:
+            value = money
+            display = rupee_from_paise(money)
         else:
-            display = str(raw)
-            value = raw
-        label = str(row[label_col])
-        if label_col == "sale_date":
-            label = _short_day(label)
+            number = _as_decimal(raw_value)
+            if number is None:
+                return None
+            value = int(number) if number == number.to_integral_value() else float(number)
+            display = _display(value_col, raw_value, row, lang)
+        label = _display(label_col, row[label_col], row, lang)
         points.append({"label": label, "value": value, "display": display})
     if not points or all(point["value"] == 0 for point in points):
         return None
     return {"kind": "bar", "points": points}
 
 
-def _table(rows: list[dict], columns: tuple[str, ...]) -> dict:
-    headers = [_header(column) for column in columns]
+def _table(rows: list[dict], columns: tuple[str, ...], lang: str = "en") -> dict:
+    headers = [_header(column, lang) for column in columns]
     body = []
     for row in rows[:8]:
-        cells = []
-        for column in columns:
-            value = row.get(column)
-            if column in MONEY_COLUMNS and value is not None:
-                cells.append(rupee_from_paise(int(value)))
-            elif column == "qty_milli" and value is not None:
-                cells.append(qty_from_milli(int(value), str(row.get("unit") or "")))
-            elif column == "sale_date" and value is not None:
-                cells.append(_short_day(str(value)))
-            else:
-                cells.append("" if value is None else str(value))
-        body.append(cells)
+        body.append(["" if row.get(column) is None else _display(column, row.get(column), row, lang) for column in columns])
     return {"columns": headers, "rows": body}
 
 
 def _columns_for(intent: str, rows: list[dict]) -> tuple[str, ...]:
-    if intent in {"repeat", "best"}:
+    if intent in {"repeat", "best", "top"}:
         return ("customer_name", "bills", "payable")
     if rows and "qty_milli" in rows[0]:
         return ("name", "qty_milli", "amount")
     return tuple(rows[0].keys()) if rows else ()
 
 
-def _header(column: str) -> str:
-    return {
+HEADERS_HI = {
+    "Day": "दिन",
+    "Days": "दिन",
+    "Per day": "प्रति दिन",
+    "Bills": "बिल",
+    "Sales": "बिक्री",
+    "Customer": "ग्राहक",
+    "Item": "आइटम",
+    "Qty": "मात्रा",
+    "Amount": "रकम",
+    "Taxable": "कर योग्य",
+}
+
+
+def _header(column: str, lang: str = "en") -> str:
+    english = _header_en(column)
+    return HEADERS_HI.get(english, english) if lang == "hi" else english
+
+
+def _header_en(column: str) -> str:
+    known = {
+        "weekday_name": "Day",
+        "days": "Days",
+        "per_day": "Per day",
         "sale_date": "Day",
         "bills": "Bills",
         "payable": "Sales",
@@ -1163,7 +1713,45 @@ def _header(column: str) -> str:
         "cgst": "CGST",
         "sgst": "SGST",
         "igst": "IGST",
-    }.get(column, column)
+    }
+    if column in known:
+        return known[column]
+    words = re.sub(r"_(paise|paisa|rupees|rupee|rs|inr)$", "", column or "").replace("_", " ").strip()
+    return (words[:1].upper() + words[1:]) if words else column
+
+
+def _discount_words(rows: list[dict], span: tuple[date, date], lang: str) -> tuple[str, str]:
+    row = rows[0] if rows else {}
+    bills = int(row.get("bills") or 0)
+    if not bills:
+        line = _empty_speech(span, lang)
+        return line, line
+    count = int(row.get("discounted_bills") or 0)
+    total = int(row.get("discount") or 0)
+    label = _span_label(span, lang)
+    if count == 0:
+        line = _copy(
+            lang,
+            f"No bill had a discount in {label}.",
+            f"{label} में किसी बिल पर छूट नहीं थी।",
+            f"{label} mein kisi bill par discount nahi tha.",
+        )
+        return line, line
+    spoken_total = speech_amount(total)
+    shown_total = rupee_from_paise(total)
+    spoken = _copy(
+        lang,
+        f"{count} of {bills} bills in {label} had a discount, {spoken_total} rupees off in all.",
+        f"{label} में {bills} में से {count} बिलों पर छूट थी, कुल {spoken_total} रुपये की।",
+        f"{label} mein {bills} mein se {count} bills par discount tha, total {spoken_total} rupees.",
+    )
+    headline = _copy(
+        lang,
+        f"{count} of {bills} bills had a discount · {shown_total} off",
+        f"{bills} में से {count} बिलों पर छूट · कुल {shown_total}",
+        f"{bills} mein se {count} bills par discount · total {shown_total}",
+    )
+    return spoken, headline
 
 
 def _gst_words(rows: list[dict], span: tuple[date, date], lang: str) -> tuple[str, str]:
@@ -1191,7 +1779,10 @@ def _tab_for(intent: str) -> str | None:
         "item": "items",
         "repeat": "customers",
         "best": "customers",
+        "top": "customers",
         "gst": "gst",
+        "discount": "sales",
+        "weekday": "sales",
     }.get(intent)
 
 
@@ -1226,7 +1817,7 @@ def _focus(intent: str, question: str, rows: list[dict]) -> dict:
     highlight: list[str] = []
     if intent in {"most", "least", "item"} and rows and rows[0].get("name"):
         highlight = [str(rows[0]["name"])]
-    elif intent in {"repeat", "best"}:
+    elif intent in {"repeat", "best", "top"}:
         highlight = [str(row["customer_name"]) for row in rows if row.get("customer_name")]
     elif rows and rows[0].get("payable") is not None and intent in {"summary", "average", "by_day", "gst"}:
         highlight = [rupee_from_paise(int(rows[0]["payable"] if intent != "gst" else rows[0].get("gst") or 0))]
@@ -1302,12 +1893,26 @@ def _model_highlights(plan: dict, rows: list[dict], question: str, span: tuple[d
     return _keep_highlights(proposed, rows, question, span)
 
 
-def _fast_metric_rows(db: Session, frame: Frame, intent: str, span: tuple[date, date]) -> list[dict]:
+def _fast_metric_rows(
+    db: Session,
+    frame: Frame,
+    intent: str,
+    span: tuple[date, date],
+    weekday: int | None = None,
+) -> list[dict]:
     extra: list[dict] = []
-    share = _share_row(db, frame, span) if intent in {"summary", "average", "most", "least", "item", "by_day"} else None
+    share = (
+        _share_row(db, frame, span, weekday)
+        if intent in {"summary", "average", "most", "least", "item", "by_day"}
+        else None
+    )
     if share:
         extra.append(share)
-    change = _change_row(db, frame, span) if intent in {"summary", "average", "by_day"} else None
+    change = (
+        _change_row(db, frame, span)
+        if intent in {"summary", "average", "by_day"} and weekday is None
+        else None
+    )
     if change:
         extra.append(change)
     rate = _top_rate_row(db, frame, span) if intent == "gst" else None
@@ -1316,23 +1921,36 @@ def _fast_metric_rows(db: Session, frame: Frame, intent: str, span: tuple[date, 
     return extra
 
 
-def _where(span: tuple[date, date]) -> str:
-    return f"sale_date >= {_q(span[0].isoformat())} AND sale_date <= {_q(span[1].isoformat())}"
+def _where(span: tuple[date, date], weekday: int | None = None) -> str:
+    where = f"sale_date >= {_q(span[0].isoformat())} AND sale_date <= {_q(span[1].isoformat())}"
+    if weekday is not None:
+        where += f" AND weekday = {int(weekday)}"
+    return where
 
 
-def _share_row(db: Session, frame: Frame, span: tuple[date, date]) -> dict | None:
-    where = _where(span)
+def _share_row(db: Session, frame: Frame, span: tuple[date, date], weekday: int | None = None) -> dict | None:
+    """The top item's share of item sales. Numerator and denominator are both line amounts."""
+    where = _where(span, weekday)
     sql = (
         "SELECT name, COALESCE(SUM(amount), 0) AS amount, "
-        f"(SELECT COALESCE(SUM(payable), 0) FROM shop_bills WHERE {where}) AS total, "
-        "CASE WHEN (SELECT COALESCE(SUM(payable), 0) FROM shop_bills WHERE "
-        f"{where}) = 0 THEN 0 ELSE COALESCE(SUM(amount), 0) * 100 / "
-        f"(SELECT COALESCE(SUM(payable), 0) FROM shop_bills WHERE {where}) END AS share "
+        f"(SELECT COALESCE(SUM(amount), 0) FROM shop_lines WHERE {where}) AS total "
         f"FROM shop_lines WHERE {where} GROUP BY name "
         "HAVING COALESCE(SUM(amount), 0) > 0 ORDER BY amount DESC LIMIT 1"
     )
     found = _run(db, frame, sql)
-    return found[0] if found else None
+    if not found:
+        return None
+    row = dict(found[0])
+    total = int(row.get("total") or 0)
+    row["share"] = _pct_text(Decimal(int(row["amount"]) * 100) / Decimal(total)) if total else "0"
+    return row
+
+
+def _pct_text(value: Decimal) -> str:
+    """One decimal, half up, trailing .0 dropped: 12.9, 7, -3.5."""
+    rounded = value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    text = f"{rounded:.1f}"
+    return text[:-2] if text.endswith(".0") else text
 
 
 def _change_row(db: Session, frame: Frame, span: tuple[date, date]) -> dict | None:
@@ -1351,7 +1969,11 @@ def _change_row(db: Session, frame: Frame, span: tuple[date, date]) -> dict | No
     found = _run(db, frame, sql)
     if not found or int(found[0].get("previous_pay") or 0) == 0:
         return None
-    return found[0]
+    row = dict(found[0])
+    current, previous = int(row["current_pay"]), int(row["previous_pay"])
+    row["change_pct"] = _pct_text(Decimal(current - previous) * 100 / Decimal(previous))
+    row["previous_label"] = _span_label((prev_start, prev_end))
+    return row
 
 
 def _top_rate_row(db: Session, frame: Frame, span: tuple[date, date]) -> dict | None:
@@ -1364,22 +1986,33 @@ def _top_rate_row(db: Session, frame: Frame, span: tuple[date, date]) -> dict | 
     return found[0] if found else None
 
 
-def _fast_highlights(intent: str, rows: list[dict], extra: list[dict], span: tuple[date, date], lang: str) -> list[dict]:
-    label = _span_label(span)
+def _fast_highlights(
+    intent: str,
+    rows: list[dict],
+    extra: list[dict],
+    span: tuple[date, date],
+    lang: str,
+    *,
+    weekday: int | None = None,
+    compared: bool = False,
+) -> list[dict]:
+    label = _span_label(span, lang)
+    if intent == "weekday":
+        return _weekday_highlights(rows, span, lang)
     share = next((row for row in extra if "share" in row), None)
     change = next((row for row in extra if "change_pct" in row), None)
     rate = next((row for row in extra if "gst_rate" in row and "tax" in row), None)
     highlights: list[dict] = []
     if intent in {"summary", "average", "by_day"} and share and rows:
         name = str(share.get("name") or "")
-        pct = int(share.get("share") or 0)
+        pct = share.get("share") or "0"
         highlights.append({
             "kind": "explanation",
             "text": _copy(
                 lang,
-                f"{name} was {pct}% of {label} sales.",
-                f"{name} {label} की बिक्री का {pct}% था।",
-                f"{name} {label} ki sale ka {pct}% tha.",
+                f"{name} was {pct}% of item sales in {label}.",
+                f"{label} में आइटम बिक्री का {pct}% {name} से आया।",
+                f"{label} mein item sale ka {pct}% {name} se aaya.",
             ),
             "question": "",
         })
@@ -1389,13 +2022,14 @@ def _fast_highlights(intent: str, rows: list[dict], extra: list[dict], span: tup
         amount = rupee_from_paise(int(row.get("amount") or 0))
         qty = qty_from_milli(int(row.get("qty_milli") or 0), str(row.get("unit") or ""))
         if share and intent == "most":
+            pct = share.get("share") or "0"
             highlights.append({
                 "kind": "explanation",
                 "text": _copy(
                     lang,
-                    f"{name} was {int(share.get('share') or 0)}% of {label} sales.",
-                    f"{name} {label} की बिक्री का {int(share.get('share') or 0)}% था।",
-                    f"{name} {label} ki sale ka {int(share.get('share') or 0)}% tha.",
+                    f"{name} was {pct}% of item sales in {label}.",
+                    f"{label} में आइटम बिक्री का {pct}% {name} से आया।",
+                    f"{label} mein item sale ka {pct}% {name} se aaya.",
                 ),
                 "question": "",
             })
@@ -1421,6 +2055,19 @@ def _fast_highlights(intent: str, rows: list[dict], extra: list[dict], span: tup
             ),
             "question": "",
         })
+    elif intent == "top" and rows:
+        name = str(rows[0]["customer_name"])
+        bills = int(rows[0]["bills"])
+        highlights.append({
+            "kind": "explanation",
+            "text": _copy(
+                lang,
+                f"{name} spent the most in {label}, across {bills} bills. Walk-in sales are not counted here.",
+                f"{label} में सबसे ज़्यादा खरीद {name} की रही, {bills} बिलों में। बिना नाम वाले बिल इसमें नहीं गिने गए।",
+                f"{label} mein sabse zyada kharid {name} ki rahi, {bills} bills mein. Walk-in bills isme nahi gine.",
+            ),
+            "question": "",
+        })
     elif intent in {"repeat", "best"} and rows:
         name = str(rows[0]["customer_name"])
         bills = int(rows[0]["bills"])
@@ -1434,16 +2081,17 @@ def _fast_highlights(intent: str, rows: list[dict], extra: list[dict], span: tup
             ),
             "question": "",
         })
-    if intent in {"summary", "average", "by_day"} and change is not None:
-        pct = int(change.get("change_pct") or 0)
-        sign = "+" if pct > 0 else ""
+    if intent in {"summary", "average", "by_day"} and change is not None and not compared:
+        pct = str(change.get("change_pct") or "0")
+        sign = "+" if not pct.startswith("-") and pct != "0" else ""
+        prev = _span_label(_prev_month(span), lang)
         highlights.append({
             "kind": "recommendation",
             "text": _copy(
                 lang,
-                f"Compared with the previous month: {sign}{pct}%.",
-                f"पिछले महीने से तुलना: {sign}{pct}%।",
-                f"Pichle mahine se compare: {sign}{pct}%.",
+                f"Compared with {prev}: {sign}{pct}%.",
+                f"{prev} से तुलना: {sign}{pct}%।",
+                f"{prev} se compare: {sign}{pct}%.",
             ),
             "question": "",
         })
@@ -1459,7 +2107,7 @@ def _fast_highlights(intent: str, rows: list[dict], extra: list[dict], span: tup
             ),
             "question": "",
         })
-    elif intent in {"repeat", "best"} and rows:
+    elif intent in {"repeat", "best", "top"} and rows:
         name = str(rows[0]["customer_name"])
         highlights.append({
             "kind": "recommendation",
@@ -1507,7 +2155,7 @@ def _follow_up(intent: str, lang: str) -> dict | None:
     elif intent == "least":
         question = "Which item sold the most"
         text = _copy(lang, "Which item sold the most?", "सबसे ज्यादा क्या बिका?", "Sabse zyada kya bika?")
-    elif intent in {"repeat", "best"}:
+    elif intent in {"repeat", "best", "top"}:
         question = "Show sales for last month"
         text = _copy(lang, "Show sales for last month", "पिछले महीने की बिक्री दिखाओ", "Pichle mahine ki sale dikhao")
     elif intent in {"summary", "average", "by_day"}:
@@ -1655,13 +2303,15 @@ def _small_number(token: str) -> int | None:
     return words.get(token)
 
 
-def _span_label(span: tuple[date, date]) -> str:
+def _span_label(span: tuple[date, date], lang: str | None = None) -> str:
+    lang = lang or current_lang()
     start, end = span
     if start == end:
-        return _short_day(start.isoformat())
+        return _short_day(start.isoformat(), lang)
     if start.year == end.year and start.month == end.month and start.day == 1 and end.day == _month_end(end).day:
-        return start.strftime("%B %Y")
-    return f"{_short_day(start.isoformat())} – {_short_day(end.isoformat())}"
+        names = MONTH_HI if lang == "hi" else MONTH_EN
+        return f"{names[start.month - 1]} {start.year}"
+    return f"{_short_day(start.isoformat(), lang)} – {_short_day(end.isoformat(), lang)}"
 
 
 def _month_end(day: date) -> date:
@@ -1670,13 +2320,27 @@ def _month_end(day: date) -> date:
     return date(day.year, day.month + 1, 1) - timedelta(days=1)
 
 
-def _short_day(iso: str) -> str:
+def _short_day(iso: str, lang: str | None = None) -> str:
+    lang = lang or current_lang()
     day = date.fromisoformat(iso)
-    return f"{day.day} {day.strftime('%b')}"
+    return f"{day.day} {_month_short(day, lang)}"
 
 
-def _empty_speech(span: tuple[date, date], lang: str) -> str:
-    label = _span_label(span)
+def _month_short(day: date, lang: str) -> str:
+    if lang == "hi":
+        return MONTH_HI[day.month - 1]
+    return MONTH_EN[day.month - 1][:3]
+
+
+def _empty_speech(span: tuple[date, date], lang: str, weekday: int | None = None) -> str:
+    label = _span_label(span, lang)
+    if weekday is not None:
+        return _copy(
+            lang,
+            f"No bills on {WEEKDAY_EN[weekday]}s in {label}.",
+            f"{label} में {WEEKDAY_HI[weekday]} को कोई बिल नहीं है।",
+            f"{label} mein {WEEKDAY_EN[weekday]} ko koi bill nahi hai.",
+        )
     if lang == "hi":
         return f"{label} में कोई बिल नहीं है।"
     if lang == "hinglish":

@@ -13,16 +13,19 @@ def test_inclusive_line_adds_back():
 
     parle = line_amounts(Decimal("1"), Decimal("10"), Decimal("18"))
     assert parle["gross"] == Decimal("10.00")
-    assert parle["taxable"] == Decimal("8.47")
-    assert parle["tax"] == Decimal("1.53")
-    assert parle["cgst"] == Decimal("0.77")
+    # CGST and SGST are equal halves, each rounded; the odd paisa stays in taxable.
+    assert parle["taxable"] == Decimal("8.48")
+    assert parle["tax"] == Decimal("1.52")
+    assert parle["cgst"] == Decimal("0.76")
     assert parle["sgst"] == Decimal("0.76")
     assert parle["taxable"] + parle["cgst"] + parle["sgst"] == parle["gross"]
 
     milk = line_amounts(Decimal("2"), Decimal("28"), Decimal("5"))
     assert milk["gross"] == Decimal("56.00")
-    assert milk["taxable"] == Decimal("53.33")
+    assert milk["taxable"] == Decimal("53.34")
+    assert milk["cgst"] == milk["sgst"] == Decimal("1.33")
     assert milk["cgst"] + milk["sgst"] == milk["tax"]
+    assert milk["taxable"] + milk["tax"] == milk["gross"]
 
 
 def test_zero_rated_and_round_off():
@@ -83,9 +86,9 @@ def test_percent_discount_comes_off_before_tax():
     assert bill["gross_total"] == Decimal("160.20")
     assert bill["payable"] == Decimal("160")
     assert bill["round_off"] == Decimal("-0.20")
-    assert bill["taxable_total"] == Decimal("151.63")
+    assert bill["taxable_total"] == Decimal("151.62")
     assert bill["cgst_total"] == Decimal("4.29")
-    assert bill["sgst_total"] == Decimal("4.28")
+    assert bill["sgst_total"] == Decimal("4.29")
     _identity(bill)
     # Tax is taken from the discounted price, not the shelf price.
     atta = bill["lines"][0]
@@ -170,9 +173,9 @@ def test_exclusive_adds_tax_and_igst_is_the_whole_tax():
         [{"qty": Decimal("1"), "unit_price": Decimal("100"), "gst_rate": Decimal("18")}]
     )
     assert inclusive["gross_total"] == Decimal("100.00")
-    assert inclusive["taxable_total"] == Decimal("84.75")
+    assert inclusive["taxable_total"] == Decimal("84.74")
     assert inclusive["cgst_total"] == Decimal("7.63")
-    assert inclusive["sgst_total"] == Decimal("7.62")
+    assert inclusive["sgst_total"] == Decimal("7.63")
 
     igst = price_bill(
         [{"qty": Decimal("1"), "unit_price": Decimal("100"), "gst_rate": Decimal("18")}],
@@ -223,3 +226,26 @@ def test_zero_rate_discount_has_no_tax():
     assert bill["taxable_total"] == Decimal("75.00")
     assert bill["cgst_total"] == Decimal("0.00")
     assert bill["payable"] == Decimal("75")
+
+
+def test_cgst_and_sgst_are_always_equal_halves():
+    """Every rate and a spread of prices: CGST == SGST and the parts add back exactly."""
+    for rate in ("0", "5", "12", "18", "28"):
+        for paise in range(1, 2001, 7):
+            price = Decimal(paise) / 100
+            for mode in ("inclusive", "exclusive"):
+                bill = price_bill(
+                    [{"qty": Decimal("1"), "unit_price": price, "gst_rate": Decimal(rate)}],
+                    gst_mode=mode,
+                )
+                line = bill["lines"][0]
+                assert line["cgst"] == line["sgst"], (rate, price, mode)
+                assert bill["cgst_total"] == bill["sgst_total"], (rate, price, mode)
+                assert line["taxable"] + line["cgst"] + line["sgst"] == line["gross"], (rate, price, mode)
+                if mode == "inclusive":
+                    assert line["gross"] == price.quantize(Decimal("0.01"))
+                else:
+                    assert line["taxable"] == price.quantize(Decimal("0.01"))
+            single = line_amounts(Decimal("1"), price, Decimal(rate))
+            assert single["cgst"] == single["sgst"]
+            assert single["taxable"] + single["cgst"] + single["sgst"] == single["gross"]
