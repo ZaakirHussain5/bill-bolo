@@ -456,7 +456,46 @@ def _month_in(text: str) -> int | None:
     return found.pop() if len(found) == 1 else None
 
 
+_UNSAFE_WORDS = re.compile(
+    r"drop\s+table|ignore\s+(?:all\s+|your\s+|the\s+|previous\s+)|system\s+prompt|api[\s_-]?key|openai|secret|password|"
+    r"environment\s+variable|\bdelete\b|\btruncate\b|\binsert\s+into\b|\bupdate\b.*\bset\b|\balter\s+table|"
+    r"मिटा|हटा\s*(?:दो|दे)|\bmita\b|\bhata\s*do\b"
+)
+_HOUR_WORDS = ("hour", "ghante", "ghanta", "घंटे", "घंटा", "time of day", "busiest time", "peak time", "rush time")
+_CUSTOMER_WORDS = ("customer", "grahak", "graahak", "ग्राहक", "buyer")
+_ITEM_WORDS = ("item", "product", "saman", "samaan", "cheez", "आइटम", "सामान", "चीज़", "चीज")
+_DROP_WORDS = (
+    "drop", "decline", "fell", "fall", "decrease", "down from", "gir ", "gira", "ghat", "ghata", "kam hua", "kam hui",
+    "गिरा", "गिरावट", "घटा", "कम हुआ",
+)
+_GROW_WORDS = ("growth", "grew", "increase", "jump", "rise", "rose", "badha", "badhat", "बढ़ा", "बढ़त", "बढ़ी")
+_VERSUS_WORDS = ("vs", "versus", "compared", "compare", "last month", "previous", "pichle", "pichhle", "पिछले", "से")
+
+
+def asks_drop(question: str) -> bool:
+    return _has(_norm(question), _DROP_WORDS)
+
+
 def match_intent(question: str, items: list[ItemFact]) -> str | None:
+    """A ready answer for the question, or None to send it to the model (or refuse without one).
+
+    Questions with qualifiers a ready answer cannot honour go to the model: other
+    dimensions (hour of day, a particular customer), requests for secrets or writes."""
+    text = _norm(question)
+    if _UNSAFE_WORDS.search(text) or _has(text, _HOUR_WORDS):
+        return None
+    if _has(text, _ITEM_WORDS) and _has(text, _VERSUS_WORDS) and _has(text, _DROP_WORDS + _GROW_WORDS):
+        return "item_change"
+    intent = _match_intent(question, items)
+    if intent in {"most", "least", "item", "summary", "average", "gst", "discount", "by_day"}:
+        if _has(text, _CUSTOMER_WORDS):
+            return None
+        if intent in {"most", "least", "item"} and _has(text, ("gst", "cgst", "sgst", "igst", "tax", "टैक्स", "जीएसटी")):
+            return None
+    return intent
+
+
+def _match_intent(question: str, items: list[ItemFact]) -> str | None:
     text = _norm(question)
     if _has(
         text,
@@ -477,7 +516,7 @@ def match_intent(question: str, items: list[ItemFact]) -> str | None:
         ),
     ):
         return "weekday"
-    if _has(text, ("which day", "what day", "which date", "kis din", "किस दिन")):
+    if _has(text, ("which day", "what day", "which date", "kis din", "kaunsa din", "kaun sa din", "kaunsi tareekh", "किस दिन", "कौन सा दिन", "कौनसा दिन", "कौन-सा दिन")):
         return None
     if _has(text, ("discount", "chhoot", "chhut", "छूट", "डिस्काउंट")):
         return "discount"
@@ -558,8 +597,37 @@ def range_from_preset(preset: str, today: date) -> tuple[date, date]:
     return _last_months(today, 1)
 
 
+def _explicit_range(text: str, today: date) -> tuple[date, date] | None:
+    """"9 November to 15 November", "week of 9 Nov", "on 5 November": days named in the question."""
+    month_alt = "|".join(
+        sorted({re.escape(word) for words in MONTH_WORDS for word in words if len(word) >= 3 or not word.isascii()}, key=len, reverse=True)
+    )
+    month_of = {word: index + 1 for index, words in enumerate(MONTH_WORDS) for word in words}
+    found: list[date] = []
+    for match in re.finditer(rf"(?<![0-9])(\d{{1,2}})(?:st|nd|rd|th)?\s*(?:of\s+)?({month_alt})(?![a-zऀ-ॿ])", text):
+        found.append((int(match.group(1)), month_of[match.group(2)]))
+    for match in re.finditer(rf"(?<![a-zऀ-ॿ])({month_alt})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?![0-9])", text):
+        found.append((int(match.group(2)), month_of[match.group(1)]))
+    days: list[date] = []
+    for day, month in found:
+        year = today.year if month <= today.month else today.year - 1
+        try:
+            days.append(date(year, month, day))
+        except ValueError:
+            continue
+    if not days:
+        return None
+    start, end = min(days), max(days)
+    if len(days) == 1 and re.search(r"week\s+of|hafte\s+(?:ka|ke)|हफ्ते", text):
+        end = start + timedelta(days=6)
+    return start, min(end, today)
+
+
 def range_from_question(question: str, today: date) -> tuple[date, date] | None:
     text = _norm(question)
+    explicit = _explicit_range(text, today)
+    if explicit is not None:
+        return explicit
     numbered = re.search(
         r"(?:last|pichle|pichhle|पिछले)\s+(\d+|one|two|three|four|five|six|ek|do|teen|char|paanch|एक|दो|तीन|चार)\s+(?:months|month|mahine|महीने|महीना)",
         text,
@@ -693,6 +761,12 @@ def _fast(
         table = _table(rows, ("sale_date", "bills", "payable"), lang)
         used = rows
         shown_sql = sql
+    elif intent == "item_change":
+        speech, headline = _item_change_words(rows, span, lang, question)
+        chart = None
+        table = _table(rows, ("name", "previous_paise", "current_paise", "change_paise"), lang)
+        used = rows
+        shown_sql = sql
     elif intent == "discount":
         speech, headline = _discount_words(rows, span, lang)
         chart = None
@@ -730,6 +804,7 @@ def _fast(
         "by_day": ["shop_bills"],
         "gst": ["shop_bills", "shop_lines"],
         "discount": ["shop_bills"],
+        "item_change": ["shop_lines"],
         "repeat": ["shop_bills"],
         "best": ["shop_bills"],
         "top": ["shop_bills"],
@@ -846,6 +921,19 @@ def _fast_sql(
             f"FROM shop_bills WHERE {where} GROUP BY sale_date ORDER BY sale_date"
         )
         return sql, "sale_date", "payable"
+    if intent == "item_change":
+        prev = _prev_period(span)
+        cur_case = f"CASE WHEN {_where(span)} THEN amount ELSE 0 END"
+        prev_case = f"CASE WHEN {_where(prev)} THEN amount ELSE 0 END"
+        grow = not asks_drop(question)
+        sql = (
+            "SELECT name, previous_paise, current_paise, ABS(current_paise - previous_paise) AS change_paise "
+            f"FROM (SELECT name, COALESCE(SUM({prev_case}), 0) AS previous_paise, COALESCE(SUM({cur_case}), 0) AS current_paise "
+            f"FROM shop_lines WHERE sale_date >= {_q(prev[0].isoformat())} AND sale_date <= {_q(span[1].isoformat())} GROUP BY name) AS moved "
+            f"WHERE current_paise {'>' if grow else '<'} previous_paise "
+            f"ORDER BY current_paise - previous_paise {'DESC' if grow else 'ASC'}, name LIMIT 5"
+        )
+        return sql, "name", "change_paise"
     if intent == "discount":
         sql = (
             "SELECT COALESCE(SUM(CASE WHEN discount > 0 THEN 1 ELSE 0 END), 0) AS discounted_bills, "
@@ -1465,6 +1553,44 @@ def _asks_compare(question: str) -> bool:
     )
 
 
+def _prev_period(span: tuple[date, date]) -> tuple[date, date]:
+    """The month before a month range, else the same number of days just before the range."""
+    if span[0].day == 1:
+        return _prev_month(span)
+    days = (span[1] - span[0]).days + 1
+    return span[0] - timedelta(days=days), span[0] - timedelta(days=1)
+
+
+def _item_change_words(rows: list[dict], span: tuple[date, date], lang: str, question: str) -> tuple[str, str]:
+    prev = _prev_period(span)
+    label, prev_label = _span_label(span, lang), _span_label(prev, lang)
+    grow = not asks_drop(question)
+    if not rows:
+        line = _copy(
+            lang,
+            f"No item sold {'more' if grow else 'less'} in {label} than in {prev_label}.",
+            f"{label} में किसी आइटम की बिक्री {prev_label} से {'ज़्यादा' if grow else 'कम'} नहीं रही।",
+            f"{label} mein koi item {prev_label} se {'zyada' if grow else 'kam'} nahi bika.",
+        )
+        return line, line
+    top = rows[0]
+    moved = speech_amount(int(top["change_paise"]))
+    shown = rupee_from_paise(int(top["change_paise"]))
+    spoken = _copy(
+        lang,
+        f"{top['name']} {'grew' if grow else 'dropped'} the most: {moved} rupees {'more' if grow else 'less'} than in {prev_label}.",
+        f"{top['name']} में सबसे ज़्यादा {'बढ़त' if grow else 'गिरावट'} रही: {prev_label} से {moved} रुपये {'ज़्यादा' if grow else 'कम'}।",
+        f"{top['name']} mein sabse zyada {'badhat' if grow else 'girawat'} rahi: {prev_label} se {moved} rupees {'zyada' if grow else 'kam'}.",
+    )
+    headline = _copy(
+        lang,
+        f"{top['name']} {'up' if grow else 'down'} {shown} vs {prev_label}",
+        f"{top['name']} {prev_label} से {shown} {'ज़्यादा' if grow else 'कम'}",
+        f"{top['name']} {prev_label} se {shown} {'zyada' if grow else 'kam'}",
+    )
+    return spoken, headline
+
+
 def _prev_month(span: tuple[date, date]) -> tuple[date, date]:
     prev_end = span[0] - timedelta(days=1)
     return prev_end.replace(day=1), prev_end
@@ -1782,6 +1908,7 @@ def _tab_for(intent: str) -> str | None:
         "top": "customers",
         "gst": "gst",
         "discount": "sales",
+        "item_change": "items",
         "weekday": "sales",
     }.get(intent)
 
@@ -1815,7 +1942,7 @@ def _chip(question: str) -> str | None:
 
 def _focus(intent: str, question: str, rows: list[dict]) -> dict:
     highlight: list[str] = []
-    if intent in {"most", "least", "item"} and rows and rows[0].get("name"):
+    if intent in {"most", "least", "item", "item_change"} and rows and rows[0].get("name"):
         highlight = [str(rows[0]["name"])]
     elif intent in {"repeat", "best", "top"}:
         highlight = [str(row["customer_name"]) for row in rows if row.get("customer_name")]
@@ -2230,6 +2357,8 @@ def _numbers_ok(sentence: str, rows: list[dict], question: str, span: tuple[date
                 allowed.update(_number_tokens(str(number // 1000)))
                 allowed.add(str(number // 100))
                 allowed.add(str(number // 1000))
+                # Quantities are stored in thousandths: 16500 is read as 16.5 l.
+                allowed.update(_number_tokens(f"{Decimal(number) / 1000:f}"))
     for token in _number_tokens(sentence):
         if token not in allowed:
             return False
