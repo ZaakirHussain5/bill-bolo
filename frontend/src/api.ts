@@ -7,6 +7,9 @@ import type {
   Customer,
   CustomerRecord,
   UtteranceResult,
+  AskAnswer,
+  ReportPayload,
+  ReportPreset,
   WhatsAppOrdersResponse,
 } from "./types";
 
@@ -95,6 +98,9 @@ export const api = {
   archiveItem: (id: number) => send<{ ok: boolean }>(`/api/catalogue/${id}`, { method: "DELETE" }),
   customers: (q = "") => send<CustomerRecord[]>(`/api/customers${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`),
   whatsappOrders: () => send<WhatsAppOrdersResponse>("/api/whatsapp/orders?limit=30", { cache: "no-store" }),
+  reports: (preset: ReportPreset) => send<ReportPayload>(`/api/reports?preset=${preset}`),
+  askReport: (question: string, preset: ReportPreset) =>
+    send<AskAnswer>("/api/reports/ask", json("POST", { question, preset })),
   history: () => send<BillSummary[]>("/api/bills"),
   billById: (id: number) => send<Bill>(`/api/bills/${id}`),
   reopen: (id: number) => send<Bill>(`/api/bills/${id}/reopen`, { method: "POST" }),

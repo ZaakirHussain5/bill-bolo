@@ -42,6 +42,16 @@ def llm_provider() -> str:
     return "rules"
 
 
+def data_chat_model() -> str:
+    """Small model for Talk to your data. Separate from the billing parser."""
+    return env("DATA_CHAT_MODEL") or "gpt-6-luna"
+
+
+def demo_reports_enabled() -> bool:
+    """Sample bills for the shared shop. DEMO_REPORTS=0 keeps tests empty."""
+    return env("DEMO_REPORTS", "1") != "0"
+
+
 def llm_model() -> str:
     override = env("LLM_MODEL")
     if override:

@@ -69,6 +69,9 @@ def init_db() -> None:
     _ensure_columns(engine)
     with SessionLocal() as db:
         seed_if_empty(db)
+        from app.sample_shop import seed_sample_shop
+
+        seed_sample_shop(db)
 
 
 def _ensure_columns(bound) -> None:

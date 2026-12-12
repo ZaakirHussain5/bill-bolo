@@ -50,6 +50,8 @@ class Bill(Base):
     discount_value: Mapped[str] = mapped_column(String(32), nullable=False, default="0", server_default="0")
     gst_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="inclusive", server_default="inclusive")
     tax_split: Mapped[str] = mapped_column(String(16), nullable=False, default="auto", server_default="auto")
+    # Empty on a real bill. sample-v1 marks rows the demo seed may replace.
+    seed_tag: Mapped[str] = mapped_column(String(32), nullable=False, default="", server_default="")
     lines: Mapped[list[BillLine]] = relationship(
         back_populates="bill",
         cascade="all, delete-orphan",
@@ -97,4 +99,5 @@ COLUMN_PATCHES: list[tuple[str, str, str]] = [
     ("bill_lines", "discount_kind", "VARCHAR(16) NOT NULL DEFAULT ''"),
     ("bill_lines", "discount_value", "VARCHAR(32) NOT NULL DEFAULT '0'"),
     ("bills", "user_id", "INTEGER"),
+    ("bills", "seed_tag", "VARCHAR(32) NOT NULL DEFAULT ''"),
 ]

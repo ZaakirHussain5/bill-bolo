@@ -112,6 +112,11 @@ class SpeechIn(BaseModel):
     lang: str | None = None
 
 
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    preset: str = "last_month"
+
+
 class CustomerIn(BaseModel):
     name: str | None = None
     phone: str | None = None
@@ -503,6 +508,21 @@ def create_app() -> FastAPI:
 
         return list_customers(db, q)
 
+    @app.get("/api/reports")
+    def reports(preset: str = "last_month", db: Session = Depends(get_db)):
+        from app.reports import report_payload
+
+        if preset not in {"today", "week", "last_month"}:
+            preset = "last_month"
+        return report_payload(db, preset)
+
+    @app.post("/api/reports/ask")
+    def reports_ask(body: AskIn, db: Session = Depends(get_db)):
+        from app.reports import ask
+
+        preset = body.preset if body.preset in {"today", "week", "last_month"} else "last_month"
+        return ask(db, body.question, preset)
+
     @app.get("/api/bills")
     def list_bills(db: Session = Depends(get_db)):
         active = get_active_bill(db)
@@ -576,6 +596,8 @@ class SPAStaticFiles(StaticFiles):
     """Serve index.html for paths like /app so the client router can run."""
 
     async def get_response(self, path: str, scope):
+        if path == "api" or path.startswith("api/"):
+            raise StarletteHTTPException(404)
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:

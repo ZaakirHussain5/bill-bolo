@@ -73,6 +73,8 @@ Docker Compose reads a `.env` file in this directory (see `.env.example`) and in
 | `LLM_PROVIDER` | optional | empty → rules | `openai` or `groq`. Anything else, or a missing key, uses the deterministic rule parser (English, Hinglish and Hindi). The model is never asked to compute money. |
 | `GROQ_API_KEY` | optional | empty | Groq key for OpenAI-compatible chat completions when `LLM_PROVIDER=groq`. |
 | `LLM_MODEL` | optional | `gpt-4.1-mini` (OpenAI) or `llama-3.3-70b-versatile` (Groq) | Overrides the chat model. |
+| `DATA_CHAT_MODEL` | optional | `gpt-6-luna` | Small OpenAI model for Talk to your data. Uses `OPENAI_API_KEY`. With no key, the listed sales questions still answer and anything else says so. |
+| `DEMO_REPORTS` | optional | `1` | Sample bills for the shared shop. Set `0` to leave reports empty. |
 | `STT_MODEL` | optional | `gpt-transcribe` or `saaras:v4` | Overrides the transcription model. `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1` still work (no single language code; item names in the prompt) but OpenAI deprecated them (shutdown 26 Feb 2027) and they scored lower in our audio check. |
 | `SARVAM_MODE` / `SARVAM_LANGUAGE` | optional | `transcribe` / `unknown` | Override Saaras v4 `mode` (`transcribe`, `translit`, `codemix`, …) and `language_code` (`en-IN`, `hi-IN`, `unknown`). The default accepts English, Hinglish and Hindi. |
 | `UPI_VPA` | optional | `billbolo@upi` | Payee VPA in `upi://pay`. Amount is the rounded payable. Replace with the shop’s VPA. |

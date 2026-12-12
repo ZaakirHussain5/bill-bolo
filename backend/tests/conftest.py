@@ -6,6 +6,7 @@ _root = Path(tempfile.mkdtemp(prefix="billbolo-pytest-"))
 os.environ["DATABASE_PATH"] = str(_root / "boot.db")
 os.environ["LLM_PROVIDER"] = ""
 os.environ["STT_PROVIDER"] = "browser"
+os.environ["DEMO_REPORTS"] = "0"
 os.environ["UPI_VPA"] = "billbolo@upi"
 os.environ["UPI_PAYEE_NAME"] = "Bill Bolo"
 os.environ.pop("OPENAI_API_KEY", None)
@@ -23,6 +24,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "bill.db"))
     monkeypatch.setenv("LLM_PROVIDER", "")
     monkeypatch.setenv("STT_PROVIDER", "browser")
+    monkeypatch.setenv("DEMO_REPORTS", "0")
     monkeypatch.setenv("UPI_VPA", "shop@upi")
     from app.db import init_db
 
