@@ -423,3 +423,90 @@ def test_fractional_quantity_is_not_treated_as_a_made_up_number():
     span = (date(2026, 11, 9), date(2026, 11, 15))
     assert _numbers_ok("Fortune Sunflower Oil sold the most: 2,492.80 rupees, 16.5 l.", rows, "top item", span)
     assert not _numbers_ok("Fortune Sunflower Oil sold the most: 2,492.80 rupees, 17.5 l.", rows, "top item", span)
+
+
+# ---- wording fixes (PR #14) -------------------------------------------------------------
+
+SPAN_NOV = (date(2026, 11, 1), date(2026, 11, 30))
+
+
+def test_paise_word_after_money_placeholder_is_dropped():
+    from app.reports import _model_answer
+
+    cases = [
+        ("hi", "नवंबर 2026 में सबसे ज़्यादा छूट {customer_name} को मिली: {discount_paise} पैसे।", [{"customer_name": "Anita Rao", "discount_paise": 13795}], "पैसे"),
+        ("hinglish", "{period} mein sabse kam bikri {weekday_name} ko hui: {sales_paise} paise.", [{"weekday_name": "Sunday", "sales_paise": 49300}], "paise"),
+        ("hinglish", "{period} mein sabse zyada GST {name} par laga: {gst_paise} paisa.", [{"name": "Amul Taaza Milk", "gst_paise": 26953}], "paisa"),
+        ("en", "Most discount went to {customer_name}: {discount_paise} paise.", [{"customer_name": "Anita Rao", "discount_paise": 13795}], "paise"),
+    ]
+    for lang, template, rows, word in cases:
+        speech, headline = _model_answer(template, rows, "q", SPAN_NOV, lang)
+        assert word not in speech and word not in headline, (speech, headline)
+        assert "₹" in headline
+    speech, headline = _model_answer("{name} sold {sales_paise} rupees.", [{"name": "Tea", "sales_paise": 49300}], "q", SPAN_NOV, "en")
+    assert speech.count("rupees") == 1 and "₹493" in headline and "rupees" not in headline
+
+
+def test_money_placeholder_keeps_unrelated_following_words():
+    from app.reports import _model_answer
+
+    speech, headline = _model_answer("{name} sold {sales_paise} across {bill_count} bills.", [{"name": "Tea", "sales_paise": 49300, "bill_count": 7}], "q", SPAN_NOV, "en")
+    assert "across 7 bills" in headline and "across 7 bills" in speech
+
+
+def test_hindi_hour_reads_naturally():
+    from app.reports import _display, _model_answer
+
+    assert _display("hour", 18, {}, "hi") == "शाम 6 बजे"
+    assert _display("hour", 9, {}, "hi") == "सुबह 9 बजे"
+    assert _display("hour", 13, {}, "hi") == "दोपहर 1 बजे"
+    assert _display("hour", 22, {}, "hi") == "रात 10 बजे"
+    assert _display("hour", 18, {}, "en") == "6 PM"
+    speech, headline = _model_answer("{period} में सबसे ज्यादा बिक्री {hour} बजे होती है।", [{"hour": 18, "sales_paise": 753605}], "q", SPAN_NOV, "hi")
+    assert "शाम 6 बजे होती है" in headline and "PM" not in headline and "बजे बजे" not in headline
+    speech, headline = _model_answer("Busiest hour in {period}: {hour} PM.", [{"hour": 18}], "q", SPAN_NOV, "en")
+    assert headline == "Busiest hour in November 2026: 6 PM."
+
+
+def test_drop_table_headers_localized():
+    from app.reports import _table
+
+    rows = [{"name": "Tata Tea Gold", "previous_paise": 343650, "current_paise": 203000, "change_paise": 140650}]
+    cols = ("name", "previous_paise", "current_paise", "change_paise")
+    assert _table(rows, cols, "en")["columns"] == ["Item", "Previous", "Current", "Change"]
+    assert _table(rows, cols, "hi")["columns"] == ["आइटम", "पिछली अवधि", "इस अवधि", "बदलाव"]
+    assert _table(rows, cols, "hinglish")["columns"] == ["Item", "Pichhli baar", "Abhi", "Farq"]
+
+
+def test_model_path_answers_drop_paise_and_hindi_hour(sample, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+
+    def hour_plan(_q, _dialect, _error, _lang, span=None):
+        return {
+            "answerable": True,
+            "sql": "SELECT hour, SUM(payable) AS sales_paise FROM shop_bills GROUP BY hour ORDER BY sales_paise DESC LIMIT 1",
+            "reason": "",
+            "headline": "{period} में सबसे ज्यादा बिक्री {hour} बजे होती है।",
+            "chart": "none", "label_column": "", "value_column": "", "highlights": [],
+        }
+
+    monkeypatch.setattr("app.reports._complete", hour_plan)
+    body = _ask(sample, "सबसे ज्यादा बिक्री किस घंटे में होती है?", lang="hi")
+    assert body["path"] == "sql"
+    assert "बजे" in body["headline"] and "PM" not in body["headline"] and "AM" not in body["headline"]
+    assert "बजे बजे" not in body["speech"]
+
+    def gst_plan(_q, _dialect, _error, _lang, span=None):
+        return {
+            "answerable": True,
+            "sql": "SELECT name, SUM(cgst) + SUM(sgst) + SUM(igst) AS gst_paise FROM shop_lines GROUP BY name ORDER BY gst_paise DESC LIMIT 1",
+            "reason": "",
+            "headline": "{period} mein sabse zyada GST {name} par laga: {gst_paise} paise.",
+            "chart": "none", "label_column": "", "value_column": "", "highlights": [],
+        }
+
+    monkeypatch.setattr("app.reports._complete", gst_plan)
+    body = _ask(sample, "sabse zyada GST kis item par laga?", lang="hinglish")
+    assert body["path"] == "sql"
+    assert "paise" not in body["headline"] and "paise" not in body["speech"]
+    assert "₹" in body["headline"]
