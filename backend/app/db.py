@@ -65,8 +65,29 @@ def init_db() -> None:
             cursor.close()
 
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
-    Base.metadata.create_all(engine)
-    _ensure_columns(engine)
+    if url.startswith("sqlite"):
+        _prepare(engine)
+        return
+    # Serverless cold starts can run this in several instances at once. A Postgres
+    # advisory lock lets one instance create, migrate and seed while the rest wait,
+    # then find the work done.
+    with engine.connect() as lock_conn:
+        lock_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": INIT_LOCK_KEY})
+        lock_conn.commit()
+        try:
+            _prepare(engine)
+        finally:
+            lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": INIT_LOCK_KEY})
+            lock_conn.commit()
+
+
+INIT_LOCK_KEY = 7243019
+
+
+def _prepare(bound) -> None:
+    assert SessionLocal is not None
+    Base.metadata.create_all(bound)
+    _ensure_columns(bound)
     with SessionLocal() as db:
         seed_if_empty(db)
         from app.sample_shop import seed_sample_shop
@@ -87,9 +108,17 @@ def _ensure_columns(bound) -> None:
             missing.append((table, column, ddl))
     if not missing:
         return
-    with bound.begin() as conn:
-        for table, column, ddl in missing:
-            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+    postgres = bound.dialect.name == "postgresql"
+    for table, column, ddl in missing:
+        # Several serverless instances can start at once, so each column is its own
+        # transaction and an add that another instance already made is not an error.
+        guard = "IF NOT EXISTS " if postgres else ""
+        try:
+            with bound.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {guard}{column} {ddl}"))
+        except Exception as exc:  # noqa: BLE001
+            if "duplicate column" not in str(exc).lower() and "already exists" not in str(exc).lower():
+                raise
 
 
 def get_db():
