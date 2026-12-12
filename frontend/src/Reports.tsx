@@ -364,6 +364,7 @@ export function Reports() {
   const [pinnedId, setPinnedId] = useState<number | null>(saved.pinnedId);
   const panelRef = useRef<HTMLElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
+  const spacerRef = useRef<HTMLDivElement>(null);
   const [thread, setThread] = useState<Turn[]>(saved.thread);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -498,7 +499,9 @@ export function Reports() {
     const desktop = window.matchMedia("(min-width: 768px)").matches;
     const drawer = !desktop && askOpen ? (panelRef.current?.getBoundingClientRect().height ?? 0) + 12 : 0;
     const bottom = 104 + drawer;
-    if (pageRef.current) pageRef.current.style.paddingBottom = `${Math.max(112, bottom + 24)}px`;
+    // Bottom padding of a scrolling flex column does not add scroll room in Chrome,
+    // so a real spacer at the end of the page provides it.
+    if (spacerRef.current) spacerRef.current.style.height = `${bottom + 24}px`;
     node.style.scrollMarginTop = desktop ? "16px" : "64px";
     node.style.scrollMarginBottom = `${bottom}px`;
     const frame = window.requestAnimationFrame(() => node.scrollIntoView({ behavior: "smooth", block: "nearest" }));
@@ -695,6 +698,7 @@ export function Reports() {
           </div>
         </aside>
       </div>
+      <div ref={spacerRef} aria-hidden className="shrink-0" data-testid="reports-spacer" />
     </div>
   );
 }
