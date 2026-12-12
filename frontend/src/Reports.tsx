@@ -490,10 +490,16 @@ export function Reports() {
 
   useEffect(() => {
     const pinned = thread.find((turn) => turn.id === pinnedId);
-    const name = pinned?.answer?.focus.highlight[0];
+    const names = pinned?.answer?.focus.highlight ?? [];
+    const name = names[0];
     if (!name) return;
     const node = document.querySelector<HTMLElement>(`[data-highlight-row="${CSS.escape(name)}"]`);
     if (!node) return;
+    // Other flashed rows in the same list (top customers, items) should show too when they fit.
+    const group = names
+      .map((each) => node.parentElement?.querySelector<HTMLElement>(`:scope > [data-highlight-row="${CSS.escape(each)}"]`) ?? null)
+      .filter((each): each is HTMLElement => each !== null);
+    const last = group.length ? group[group.length - 1] : node;
     // The bottom nav floats over the page, and on a phone the Ask drawer sits above it.
     // Reserve that space so the flashed row lands in the visible part, never under them.
     const desktop = window.matchMedia("(min-width: 768px)").matches;
@@ -502,9 +508,21 @@ export function Reports() {
     // Bottom padding of a scrolling flex column does not add scroll room in Chrome,
     // so a real spacer at the end of the page provides it.
     if (spacerRef.current) spacerRef.current.style.height = `${bottom + 24}px`;
-    node.style.scrollMarginTop = desktop ? "16px" : "64px";
-    node.style.scrollMarginBottom = `${bottom}px`;
-    const frame = window.requestAnimationFrame(() => node.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+    const marginTop = desktop ? 16 : 64;
+    for (const each of [node, last]) {
+      each.style.scrollMarginTop = `${marginTop}px`;
+      each.style.scrollMarginBottom = `${bottom}px`;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const scroller = pageRef.current;
+      const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      const first = node.getBoundingClientRect();
+      const end = last.getBoundingClientRect();
+      const room = view.bottom - Math.max(view.top, 0) - marginTop - bottom;
+      const fits = end.bottom - first.top <= room;
+      const above = first.top < Math.max(view.top, 0) + marginTop;
+      (fits && !above ? last : node).scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
     return () => window.cancelAnimationFrame(frame);
   }, [pinnedId, report, tab, thread, askOpen]);
 
