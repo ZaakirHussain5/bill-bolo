@@ -146,6 +146,68 @@ export type AppConfig = {
 
 export type Screen = "billing" | "catalogue" | "customers" | "history" | "whatsapp" | "reports" | "layout";
 
+export type ReportPreset = "today" | "week" | "last_month";
+
+export type ReportBucket = { label: string; payable: string; paise: number };
+
+export type ReportCustomer = { name: string; bills: number; payable: string; kind: "repeat" | "walk" | "once" };
+
+export type ReportItem = { name: string; unit: string; qty: string; amount: string; paise: number };
+
+export type ReportPayload = {
+  preset: ReportPreset;
+  from: string;
+  to: string;
+  label: string;
+  sample: boolean;
+  skipped_unpriced: number;
+  stock: { available: boolean };
+  sales: {
+    payable: string;
+    bills: number;
+    average: string;
+    gst: string;
+    bucket: "day" | "week";
+    buckets: ReportBucket[];
+  };
+  customers: {
+    repeat_count: number;
+    one_off_count: number;
+    walk_in_bills: number;
+    walk_in_payable: string;
+    best: { name: string; bills: number; payable: string } | null;
+    rows: ReportCustomer[];
+  };
+  items: {
+    top: ReportItem | null;
+    bottom: ReportItem | null;
+    sold_count: number;
+    never_sold: string;
+    rows: ReportItem[];
+  };
+  gst: {
+    taxable: string;
+    cgst: string;
+    sgst: string;
+    igst: string;
+    rows: { rate: string; taxable: string; cgst: string; sgst: string; igst: string; gross: string }[];
+  };
+};
+
+export type AskAnswer = {
+  sample: boolean;
+  path: "fast" | "sql" | "refused";
+  range: { from: string; to: string; label: string };
+  speech: string;
+  headline: string;
+  table: { columns: string[]; rows: string[][] };
+  chart: { kind: "bar"; points: { label: string; value: number; display: string }[] } | null;
+  sql: string;
+  row_count: number;
+  refused: string | null;
+  skipped_unpriced: number;
+};
+
 export type WhatsAppDelivery = "sending" | "accepted" | "sent" | "delivered" | "read" | "failed";
 
 export type WhatsAppOrderItem = {
