@@ -1877,6 +1877,16 @@ HEADERS_HI = {
     "Previous": "पिछली अवधि",
     "Current": "इस अवधि",
     "Change": "बदलाव",
+    "Hour": "घंटा",
+    "Discount": "छूट",
+    "Discounted bills": "छूट वाले बिल",
+    "Bill count": "बिल",
+    "Bill value": "बिल की रकम",
+    "Average bill": "औसत बिल",
+    "GST": "जीएसटी",
+    "Quantity": "मात्रा",
+    "Month": "महीना",
+    "Date": "तारीख",
 }
 
 HEADERS_HINGLISH = {
@@ -1911,6 +1921,19 @@ def _header_en(column: str) -> str:
         "cgst": "CGST",
         "sgst": "SGST",
         "igst": "IGST",
+        "gst": "GST",
+        "item_name": "Item",
+        "item": "Item",
+        "product_name": "Item",
+        "product": "Item",
+        "discount": "Discount",
+        "discounted_bills": "Discounted bills",
+        "bill_count": "Bill count",
+        "bills_count": "Bill count",
+        "num_bills": "Bill count",
+        "quantity": "Quantity",
+        "hour_label": "Hour",
+        "hour": "Hour",
     }
     if column in known:
         return known[column]
