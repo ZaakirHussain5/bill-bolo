@@ -1935,9 +1935,12 @@ def _header_en(column: str) -> str:
         "hour_label": "Hour",
         "hour": "Hour",
     }
+    base = re.sub(r"_(paise|paisa|rupees|rupee|rs|inr)$", "", column or "")
     if column in known:
         return known[column]
-    words = re.sub(r"_(paise|paisa|rupees|rupee|rs|inr)$", "", column or "").replace("_", " ").strip()
+    if base in known:
+        return known[base]
+    words = base.replace("_", " ").strip()
     return (words[:1].upper() + words[1:]) if words else column
 
 
