@@ -160,7 +160,8 @@ def test_model_sql_only_sees_the_chosen_period(sample, monkeypatch):
         }
 
     monkeypatch.setattr("app.reports._complete", fake)
-    body = _ask(sample, "How many bills had a discount?")
+    # Not a ready question, so it goes to the model path.
+    body = _ask(sample, "Count bills where a price cut was given")
     expected = sum(1 for bill in _november_bills() if bill.discount > 0)
     assert body["path"] == "sql"
     assert seen_spans and seen_spans[0] == (date(2026, 11, 1), date(2026, 11, 30))
@@ -280,3 +281,21 @@ def test_discount_with_items_is_not_an_item(client):
     hindi = client.post("/api/bill/utterance", json={"text": "पचास रुपये छूट दो"}).json()
     assert hindi["bill"]["discount_kind"] == "flat"
     assert all("discount" not in line["name"].lower() for line in hindi["bill"]["lines"])
+
+
+
+def test_discount_count_is_a_ready_answer(sample):
+    from app import reports
+
+    assert reports.match_intent("How many bills had a discount?", []) == "discount"
+    assert reports.match_intent("पिछले महीने कितने बिलों में छूट थी?", []) == "discount"
+    assert reports.match_intent("kitne bills par discount tha", []) == "discount"
+    body = _ask(sample, "How many bills had a discount?")
+    assert body["path"] == "fast"
+    assert body["range"]["label"] == "November 2026"
+    expected = sum(1 for bill in _november_bills() if bill.discount > 0)
+    total = len(_november_bills())
+    assert body["headline"].startswith(f"{expected} of {total} bills had a discount · ₹")
+    hi = _ask(sample, "पिछले महीने कितने बिलों में छूट थी?", lang="hi")
+    assert hi["path"] == "fast"
+    assert "छूट" in hi["headline"]

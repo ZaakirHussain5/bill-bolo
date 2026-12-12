@@ -237,11 +237,37 @@ class LanguageMiddleware:
             reset_lang(token)
 
 
+class TimingMiddleware:
+    """Adds a Server-Timing header so callers can tell server time from network time."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        import time
+
+        started = time.perf_counter()
+
+        async def timed_send(message):
+            if message["type"] == "http.response.start":
+                elapsed = (time.perf_counter() - started) * 1000
+                headers = list(message.get("headers") or [])
+                headers.append((b"server-timing", f"app;dur={elapsed:.1f}".encode("ascii")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, timed_send)
+
+
 def create_app() -> FastAPI:
     init_db()
     app = FastAPI(title="Bill Bolo", version="1.0.0")
     app.add_middleware(LanguageMiddleware)
     app.add_middleware(UserMiddleware)
+    app.add_middleware(TimingMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

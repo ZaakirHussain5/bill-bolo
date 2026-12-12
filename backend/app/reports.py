@@ -479,6 +479,8 @@ def match_intent(question: str, items: list[ItemFact]) -> str | None:
         return "weekday"
     if _has(text, ("which day", "what day", "which date", "kis din", "किस दिन")):
         return None
+    if _has(text, ("discount", "chhoot", "chhut", "छूट", "डिस्काउंट")):
+        return "discount"
     if _has(text, ("running low", "low stock", "stock kam", "स्टॉक", "khatam ho", "what is low", "what's low", "whats low")):
         return "stock"
     if _has(text, ("sold the least", "the least", "least sold", "sabse kam", "सबसे कम", "slow moving", "slow-moving", "dheere bik", "धीरे बिक")):
@@ -691,6 +693,12 @@ def _fast(
         table = _table(rows, ("sale_date", "bills", "payable"), lang)
         used = rows
         shown_sql = sql
+    elif intent == "discount":
+        speech, headline = _discount_words(rows, span, lang)
+        chart = None
+        table = _table(rows, ("discounted_bills", "bills", "discount"), lang)
+        used = rows
+        shown_sql = sql
     elif intent == "gst":
         speech, headline = _gst_words(rows, span, lang)
         chart = None
@@ -721,6 +729,7 @@ def _fast(
         "weekday": ["shop_bills"],
         "by_day": ["shop_bills"],
         "gst": ["shop_bills", "shop_lines"],
+        "discount": ["shop_bills"],
         "repeat": ["shop_bills"],
         "best": ["shop_bills"],
         "top": ["shop_bills"],
@@ -837,6 +846,13 @@ def _fast_sql(
             f"FROM shop_bills WHERE {where} GROUP BY sale_date ORDER BY sale_date"
         )
         return sql, "sale_date", "payable"
+    if intent == "discount":
+        sql = (
+            "SELECT COALESCE(SUM(CASE WHEN discount > 0 THEN 1 ELSE 0 END), 0) AS discounted_bills, "
+            "COUNT(*) AS bills, COALESCE(SUM(discount), 0) AS discount "
+            f"FROM shop_bills WHERE {where}"
+        )
+        return sql, "discount", "discount"
     if intent == "gst":
         sql = (
             "SELECT COALESCE(SUM(taxable), 0) AS taxable, COALESCE(SUM(cgst), 0) AS cgst, "
@@ -1704,6 +1720,40 @@ def _header_en(column: str) -> str:
     return (words[:1].upper() + words[1:]) if words else column
 
 
+def _discount_words(rows: list[dict], span: tuple[date, date], lang: str) -> tuple[str, str]:
+    row = rows[0] if rows else {}
+    bills = int(row.get("bills") or 0)
+    if not bills:
+        line = _empty_speech(span, lang)
+        return line, line
+    count = int(row.get("discounted_bills") or 0)
+    total = int(row.get("discount") or 0)
+    label = _span_label(span, lang)
+    if count == 0:
+        line = _copy(
+            lang,
+            f"No bill had a discount in {label}.",
+            f"{label} में किसी बिल पर छूट नहीं थी।",
+            f"{label} mein kisi bill par discount nahi tha.",
+        )
+        return line, line
+    spoken_total = speech_amount(total)
+    shown_total = rupee_from_paise(total)
+    spoken = _copy(
+        lang,
+        f"{count} of {bills} bills in {label} had a discount, {spoken_total} rupees off in all.",
+        f"{label} में {bills} में से {count} बिलों पर छूट थी, कुल {spoken_total} रुपये की।",
+        f"{label} mein {bills} mein se {count} bills par discount tha, total {spoken_total} rupees.",
+    )
+    headline = _copy(
+        lang,
+        f"{count} of {bills} bills had a discount · {shown_total} off",
+        f"{bills} में से {count} बिलों पर छूट · कुल {shown_total}",
+        f"{bills} mein se {count} bills par discount · total {shown_total}",
+    )
+    return spoken, headline
+
+
 def _gst_words(rows: list[dict], span: tuple[date, date], lang: str) -> tuple[str, str]:
     if not rows:
         line = _empty_speech(span, lang)
@@ -1731,6 +1781,7 @@ def _tab_for(intent: str) -> str | None:
         "best": "customers",
         "top": "customers",
         "gst": "gst",
+        "discount": "sales",
         "weekday": "sales",
     }.get(intent)
 
