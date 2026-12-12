@@ -16,6 +16,8 @@ const MIN_SPEECH_MS = 350;
 const MAX_UTTERANCE_MS = 20_000;
 const IDLE_RESET_MS = 3_000;
 const LOW_CONFIDENCE = 0.45;
+/** One tag only. Not the on-screen language. Chrome's hi-IN model also hears English and Hinglish. */
+const LISTEN_LANG = "hi-IN";
 
 function pickMime(): string | undefined {
   if (typeof MediaRecorder === "undefined") return undefined;
@@ -43,7 +45,6 @@ type SpeechRec = {
 
 type Options = {
   mode: "browser" | "server";
-  locale: string;
   /** Browser transcript so far. `settled` is a short pause; `final` ends the session. */
   onPartial: (text: string, meta: PartialMeta) => void;
   /** Server audio so far. `fresh` starts a new clip (the transcript is not a prefix of the last one). */
@@ -67,7 +68,7 @@ type Seg = {
  * speech uploads the clip so far every CHUNK_MS. A second tap, or about two
  * seconds of silence, ends the session.
  */
-export function useVoice({ mode, locale, onPartial, onAudioChunk, onError, onEmpty }: Options) {
+export function useVoice({ mode, onPartial, onAudioChunk, onError, onEmpty }: Options) {
   const [state, setState] = useState<VoiceState>("idle");
   const active = useRef(false);
   const muted = useRef(false);
@@ -82,8 +83,6 @@ export function useVoice({ mode, locale, onPartial, onAudioChunk, onError, onEmp
   const confidence = useRef<number[]>([]);
   const heardSpeech = useRef(false);
   const serverHooks = useRef<{ pause: () => void; resume: () => void; stop: () => void } | null>(null);
-  const localeRef = useRef(locale);
-  localeRef.current = locale;
   const segRef = useRef<Seg | null>(null);
 
   const fullText = () => `${buffer.current.final} ${buffer.current.interim}`.replace(/\s+/g, " ").trim();
@@ -105,7 +104,7 @@ export function useVoice({ mode, locale, onPartial, onAudioChunk, onError, onEmp
       return;
     }
     const rec = new Ctor();
-    rec.lang = localeRef.current;
+    rec.lang = LISTEN_LANG;
     rec.continuous = true;
     rec.interimResults = true;
     if (!keep) {
@@ -425,16 +424,6 @@ export function useVoice({ mode, locale, onPartial, onAudioChunk, onError, onEmp
       }
     }
   }, [mode, startBrowser]);
-
-  useEffect(() => {
-    if (active.current && mode === "browser" && recRef.current) {
-      const rec = recRef.current;
-      recRef.current = null;
-      rec.onend = null;
-      rec.abort();
-      startBrowser(true);
-    }
-  }, [locale, mode, startBrowser]);
 
   useEffect(() => () => {
     active.current = false;

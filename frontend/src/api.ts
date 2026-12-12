@@ -15,7 +15,7 @@ import type {
 
 let currentLang = "";
 
-/** Every request tells the server which language to reply in. */
+/** On-screen language. The server uses it for text on the bill, not for the microphone. */
 export function setApiLang(lang: string) {
   currentLang = lang;
 }
@@ -104,10 +104,11 @@ export const api = {
   history: () => send<BillSummary[]>("/api/bills"),
   billById: (id: number) => send<Bill>(`/api/bills/${id}`),
   reopen: (id: number) => send<Bill>(`/api/bills/${id}/reopen`, { method: "POST" }),
-  tts: async (text: string) => {
+  tts: async (text: string, lang?: string) => {
     const headers = new Headers({ "Content-Type": "application/json" });
     if (currentLang) headers.set("X-Bill-Lang", currentLang);
-    const res = await fetch("/api/tts", { method: "POST", headers, body: JSON.stringify({ text }) });
+    const body = JSON.stringify(lang ? { text, lang } : { text });
+    const res = await fetch("/api/tts", { method: "POST", headers, body });
     if (!res.ok) throw new Error(await parseError(res));
     return res.blob();
   },

@@ -75,6 +75,41 @@ def test_voice_note_is_transcribed_and_billed(client, monkeypatch):
     assert len(_docs(graph)) == 1
 
 
+def test_reply_follows_the_customer_not_the_shop_language(client, monkeypatch):
+    """A Hindi note is answered in Hindi even when the shop default is English, and the reverse."""
+    _store, graph, scripts = _install(monkeypatch)
+    graph.media["media-hi"] = (b"OggSvoice-note", "audio/ogg; codecs=opus")
+    scripts.append("एक किलो क्विनोआ")
+    first = _post(client, voice_payload("919811100001", "media-hi", "wamid.HI"))
+    assert first.status_code == 200
+    assert "रेट" in _texts(graph)[0]
+    assert "what is the rate" not in _texts(graph)[0].lower()
+
+    second = _post(client, text_payload("919811100001", "90", "wamid.HI2"))
+    assert second.status_code == 200
+    assert "कुल" in _texts(graph)[-1]
+    assert "Total" not in _texts(graph)[-1]
+
+    monkeypatch.setenv("WHATSAPP_LANGUAGE", "hi")
+    graph.sent.clear()
+    english = _post(client, text_payload("919811100002", "two kilo atta", "wamid.EN"))
+    assert english.status_code == 200
+    bill = _texts(graph)[-1]
+    assert "Total" in bill
+    assert "कुल" not in bill
+
+    monkeypatch.setenv("WHATSAPP_LANGUAGE", "en")
+    graph.media["media-hg"] = (b"OggSvoice-note", "audio/ogg; codecs=opus")
+    scripts.append("do kilo atta, ek Parle-G")
+    graph.sent.clear()
+    hinglish = _post(client, voice_payload("919811100003", "media-hg", "wamid.HG"))
+    assert hinglish.status_code == 200
+    summary = _texts(graph)[0]
+    assert "Kul" in summary
+    assert "Total" not in summary
+    assert "कुल" not in summary
+
+
 def test_bad_signature_does_not_send(client, monkeypatch):
     _store, graph, scripts = _install(monkeypatch)
     graph.media["media-1"] = (b"OggSvoice-note", "audio/ogg; codecs=opus")

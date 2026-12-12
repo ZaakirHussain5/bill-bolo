@@ -105,7 +105,11 @@ export type UtteranceResult = {
   parsed: { action: string; items: { name: string; qty: number | null; unit: string | null; heard?: string }[] };
   parser: string;
   effects: Effect[];
+  /** On-screen reply, in the dropdown language. */
   speech: string;
+  /** Same reply, in the language of this utterance. This is what is spoken. */
+  spoken?: string;
+  speech_lang?: "en" | "hinglish" | "hi";
   clarify: Effect | null;
   bill: Bill;
 };

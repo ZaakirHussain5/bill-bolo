@@ -31,7 +31,7 @@ export function storeLang(lang: Lang) {
   }
 }
 
-/** Browser speech recognition and speech synthesis locale. */
+/** Browser speech-synthesis locale for a reply in this language. The microphone does not use it. */
 export function speechLocale(lang: Lang): string {
   return lang === "en" ? "en-IN" : "hi-IN";
 }
