@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.config import upi_payee, upi_vpa
 from app.customer import apply_customer, customer_dict
-from app.i18n import t, unit_word
+from app.i18n import MESSAGES, current_lang, t, unit_word
 from app.gst import D, money_str, price_bill, qty_str, rupee_speech
 from app.matcher import find_bill_line, match_item
 from app.models import Bill, BillLine, Item, Setting
@@ -307,12 +307,33 @@ def _clarify(kind: str, question: str, **context) -> dict:
     return {"type": "clarify", "kind": kind, "question": question, "context": {"kind": kind, **context}}
 
 
-def _qty_question(name: str, unit: str | None) -> str:
+def _qty_key(unit: str | None) -> str:
     if unit == "kg":
-        return t("ask_qty_kg", name=name)
+        return "ask_qty_kg"
     if unit == "l":
-        return t("ask_qty_l", name=name)
-    return t("ask_qty", name=name)
+        return "ask_qty_l"
+    return "ask_qty"
+
+
+def _qty_question(name: str, unit: str | None) -> str:
+    return t(_qty_key(unit), name=name)
+
+
+def _clarify_text(effect: dict, lang: str) -> str:
+    """The same follow-up question, rendered in ``lang``."""
+    ctx = effect.get("context") or {}
+    kind = effect.get("kind") or ctx.get("kind")
+    if kind == "need_item":
+        qty = str(ctx.get("qty") or "")
+        label = f"{qty} {unit_word(ctx.get('unit'), lang)}".strip()
+        return t("ask_item", lang, qty=label)
+    if kind == "need_qty":
+        raw = str(ctx.get("name") or "")
+        name = _display_name(raw) if raw else raw
+        return t(_qty_key(ctx.get("unit")), lang, name=name)
+    if kind == "no_item":
+        return t("ask_items", lang)
+    return str(effect.get("question") or t("didnt_get", lang))
 
 
 def _display_name(raw: str) -> str:
@@ -378,6 +399,7 @@ def _add_or_ask(
                     name=found.item.name,
                     item_id=found.item.id,
                     heard=heard,
+                    unit=found.item.unit,
                 )
             )
         return
@@ -443,9 +465,10 @@ def add_known(
     return line
 
 
-def _speech(action: str, effects: list[dict], bill: Bill) -> str:
+def _speech(action: str, effects: list[dict], bill: Bill, lang: str | None = None) -> str:
+    lang = lang or current_lang()
     if any(effect["type"] == "query" for effect in effects):
-        return rupee_speech(_totals(bill)["payable"])
+        return rupee_speech(_totals(bill)["payable"], lang)
     ambiguous = [effect for effect in effects if effect["type"] == "ambiguous"]
     added = [effect for effect in effects if effect["type"] == "added"]
     updated = [effect for effect in effects if effect["type"] == "updated"]
@@ -455,21 +478,62 @@ def _speech(action: str, effects: list[dict], bill: Bill) -> str:
     parts: list[str] = []
     if action == "update" and len(updated) == 1 and not ambiguous:
         row = updated[0]
-        parts.append(t("updated", name=row["name"], qty=row["qty"]))
+        parts.append(t("updated", lang, name=row["name"], qty=row["qty"]))
     elif removed and not added:
-        parts.append(t("removed", name=removed[0]["name"]))
+        parts.append(t("removed", lang, name=removed[0]["name"]))
     elif added:
         n = len(added)
-        parts.append(t("added_1") if n == 1 else t("added_n", n=n))
+        parts.append(t("added_1", lang) if n == 1 else t("added_n", lang, n=n))
     if unknown:
-        parts.append(t("added_unknown", name=unknown[0]["name"]))
+        parts.append(t("added_unknown", lang, name=unknown[0]["name"]))
     if ambiguous:
-        parts.append(t("which"))
+        parts.append(t("which", lang))
     elif clarify:
-        parts.append(clarify[0]["question"])
+        parts.append(_clarify_text(clarify[0], lang))
     if not parts:
-        return t("didnt_get")
+        return t("didnt_get", lang)
     return " ".join(parts)
+
+
+def _retell(text: str, lang: str) -> str:
+    """Say a fixed error again in ``lang``. Formatted sentences are left as stored."""
+    for key, table in MESSAGES.items():
+        if "{" in table.get("en", ""):
+            continue
+        if text and text in table.values():
+            return t(key, lang)
+    return text
+
+
+def reply_speech(result: dict, lang: str) -> str:
+    """The reply spoken aloud. On-screen ``speech`` stays in the dropdown language."""
+    if lang == current_lang():
+        return result["speech"]
+    effects = result["effects"]
+    bill = result["bill"]
+    for effect in effects:
+        kind = effect["type"]
+        if kind == "share_blocked":
+            return t("share_blocked", lang, name=effect.get("name") or "")
+        if kind == "share":
+            return t("share", lang)
+        if kind == "discount_error":
+            return t("bad_discount", lang)
+        if kind == "discount":
+            value = effect.get("value")
+            discount_kind = effect.get("kind") or ""
+            if discount_kind == "percent":
+                return t("discount_percent", lang, n=value)
+            if discount_kind == "flat":
+                return t("discount_flat", lang, n=value)
+            return t("discount_cleared", lang)
+        if kind == "customer_error":
+            return _retell(effect.get("speech") or "", lang)
+        if kind == "customer":
+            return t("customer_saved", lang)
+        if kind == "clear":
+            return t("clear", lang)
+    return _speech(result["action"], effects, bill, lang)
 
 
 def shop_state(bill: Bill) -> str:

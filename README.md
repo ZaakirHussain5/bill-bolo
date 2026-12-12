@@ -20,7 +20,7 @@ More: [tablet](docs/screenshots/billing-tablet.png) · [“Which one?” disambi
 - **Discount before tax.** A bill discount is either a percent or a flat rupee amount, and a line can take its own percent. Both come off before GST. Say `paanch percent discount`, `5% off`, `20 rupaye discount` or `bees rupees discount`; `discount hatao` clears it. GST stays inclusive unless you switch the bill to exclusive. CGST+SGST is the default; IGST is used when you choose it, or automatically when the customer's state and the shop's state are both set and they differ. The summary shows Subtotal, Discount, Taxable value, CGST, SGST or IGST, Round off and Grand total. The payable is still the grand total rounded half-up to the rupee.
 - **If voice fails, tap.** A denied microphone, a browser without speech recognition, a network or transcription error, an empty result, or a low-confidence result (only when the browser reports a real score below 0.45; a reported 0 is treated as unknown) opens a touch fallback: search the catalogue, chips for atta, Parle-G, milk, sugar, rice and oil, **Try again**, and **Edit text**. The correction field is the only place a transcript is shown, and only after voice has failed. Each line has − / + quantity, a tap on the rate to edit it, and delete by × or by swiping left. If the network drops, an **Offline, saved on device** badge stays up and the open bill remains in `localStorage` until the edits can be sent.
 - **Customer, when you have one.** On the bill, “Customer” opens an optional name, phone, GSTIN and state. It is stored with that bill and printed on the receipt and the WhatsApp text. You can type it, or say `customer name Ramesh Kumar`, `customer phone 9845012345`, `gstin 29ABCDE1234F1Z5`, or `customer state Karnataka` (Hindi `ग्राहक का नाम` / `ग्राहक का राज्य` works too). State is kept so a later bill can choose CGST+SGST or IGST. A normal sale such as `two kilo atta` is unchanged.
-- **Follow-up questions.** If an utterance is not a billing request or is incomplete, the app asks instead of guessing, on screen and aloud, in the chosen language, and the next answer is applied in context:
+- **Follow-up questions.** If an utterance is not a billing request or is incomplete, the app asks instead of guessing. The question on screen is in the language selected in the header. The voice asks in the language of that utterance. The next answer is applied in context:
   - small talk or noise (“hello, what's the weather”) → “Sorry, I didn't catch an item. Which items should I add?”
   - an item with no quantity (“atta”) → “How many kilos of Aashirvaad Atta?” → answer “three”
   - a quantity with no item (“two”) → “Which item do you want 2 of?” → answer “Maggi”
@@ -41,7 +41,7 @@ Try, in order (English mode):
 1. `two kilo atta, one Parle-G, three Amul milk` — three lines, ₹178.
 2. `no, two milk` — milk quantity becomes 2 (₹150).
 3. `and one soap` — “Which one?” chips (Lifebuoy, Santoor, Lux).
-4. `what's the total` — the total is spoken in en-IN, “Total … rupees”.
+4. `what's the total` — the total is spoken in the language you used, “Total … rupees” for this English line.
 5. `send the bill` — WhatsApp click-to-chat, UPI QR, and print.
 
 `remove atta` removes a line. `new bill` starts a fresh one. An unknown item said with a quantity (`one kilo quinoa`) lands on the bill with a red **Rate required** box; it can be saved into the catalogue. A bare item (`atta`) or small talk (`hello`) gets a follow-up question.
@@ -50,17 +50,15 @@ The same flow works in Hinglish (`do kilo atta, ek Parle-G, teen Amul doodh` →
 
 ## Languages
 
-| Setting | Mic (browser speech recognition) | Spoken replies | UI copy |
-| --- | --- | --- | --- |
-| English (default) | `en-IN` | en-IN voice, e.g. “Total 178 rupees” | English (“Which one?”, “Rate required”) |
-| Hinglish | `hi-IN` | hi-IN voice, e.g. “Kul 178 rupaye” | Roman Hindi (“Kaunsa wala?”, “Rate zaroori hai”) |
-| Hindi | `hi-IN` | hi-IN voice, e.g. “कुल 178 रुपये” | Devanagari (“कौन सा वाला?”, “रेट ज़रूरी है”) |
+The header switcher (English, Hinglish, हिन्दी) changes **on-screen text only**: labels, the question on the bill, toasts, and the bill's share text. It is saved on the device and sent as `X-Bill-Lang` (or `?lang=`). It does not choose the microphone language or the voice that answers. `APP_LANGUAGE` (`en`, `hinglish` or `hi`; default `en`) is the on-screen default when the device has no saved choice, and is exposed in `GET /api/config`.
 
-- The server default comes from `APP_LANGUAGE` (`en`, `hinglish` or `hi`; default `en`) and is exposed in `GET /api/config`.
-- The header switcher overrides it per device and is saved in `localStorage`. Each request carries `X-Bill-Lang` (or `?lang=`), which sets the reply language for spoken feedback, the spoken total and the WhatsApp bill text.
-- Parsing does not depend on the setting. The rule parser accepts English, Hinglish and Devanagari Hindi (number words, Devanagari digits, units, item names, corrections, removals and commands) in any mode.
-- With server speech-to-text, the language setting picks the hints. OpenAI `gpt-transcribe`: English sends `languages[]=en,hi` and an Indian-English shop prompt; Hinglish sends `hi,en` and a Hinglish prompt; Hindi sends `hi` and a Hindi prompt. Every request also sends the active catalogue names (up to 50) as `keywords[]` so brands like Parle-G, Aashirvaad and Lifebuoy are spelled right. Sarvam Saaras v4: `en-IN`/`transcribe`, `hi-IN`/`translit`, `hi-IN`/`transcribe`, with the catalogue names as `keyterms`.
-- After transcription the parser fixes common spelling variants (`aata`→atta, `dudh`→doodh, `parley g`/`पारलेजी`→Parle-G, `मैगी`/`maigi`→Maggi, `aashirwad`→Aashirvaad) and splits run-on orders without commas (“two kilo atta one parle g three amul milk”).
+Speech is decided per utterance:
+
+- **Listening.** OpenAI and Sarvam accept English, Hinglish and Hindi on every clip, including a switch mid-sentence. The request does not read `X-Bill-Lang`. OpenAI `gpt-transcribe` always sends `languages[]=en,hi`, one prompt that names all three, and the active catalogue names (up to 50) as `keywords[]`. Older models (`whisper-1`, `gpt-4o-transcribe`) are not given a single language code, so they auto-detect; the catalogue names go in the prompt. Sarvam Saaras v4 uses `language_code=unknown` and `mode=transcribe` (native script), with the same names as `keyterms`. `SARVAM_LANGUAGE` and `SARVAM_MODE` still override that. The browser microphone can only be given one language tag, so without a server key it stays on `hi-IN` and no longer follows the switcher.
+- **Speaking.** The reply is said in the language of that utterance. Devanagari is Hindi, Roman Hindi words (`ek`, `do`, `doodh`, `bhejo`) are Hinglish, and English words are English. A bare number, `skip`, or a brand with no other cue keeps the on-screen language. The words on screen stay in the switcher's language, so the screen can say “Added 3 items” while the voice says “3 चीज़ें जोड़ दीं”.
+- **WhatsApp.** The reply text and the PDF labels follow the customer's voice note or text message. A short follow-up such as `90` stays in the language of the previous message. `WHATSAPP_LANGUAGE`, or `APP_LANGUAGE` when that is unset, is only the fallback before any language has been detected.
+
+Parsing does not depend on the switcher. The rule parser accepts English, Hinglish and Devanagari Hindi (number words, Devanagari digits, units, item names, corrections, removals and commands) in any mode. After transcription it fixes common spelling variants (`aata`→atta, `dudh`→doodh, `parley g`/`पारलेजी`→Parle-G, `मैगी`/`maigi`→Maggi, `aashirwad`→Aashirvaad) and splits run-on orders without commas (“two kilo atta one parle g three amul milk”). The transcript is not shown on screen. The correction box after a failed listen is the only place it appears.
 
 ## Environment
 
@@ -68,15 +66,15 @@ Docker Compose reads a `.env` file in this directory (see `.env.example`) and in
 
 | Variable | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `APP_LANGUAGE` | optional | `en` | Default UI and reply language: `en` (English), `hinglish` or `hi` (Hindi, Devanagari). Users can switch in the header; their choice is kept on the device. |
+| `APP_LANGUAGE` | optional | `en` | Default on-screen language: `en`, `hinglish` or `hi`. The header switcher overrides it per device. It is also the fallback voice when an utterance has no detectable language. |
 | `STT_PROVIDER` | optional | empty → `openai` if `OPENAI_API_KEY` is set, else `sarvam` if `SARVAM_API_KEY` is set, else `browser` | **Recommended: `openai`.** The page records each utterance (Opus, ≤20 s, ends after a 1.3 s pause) and the server transcribes it with OpenAI `gpt-transcribe`. `sarvam` uses Sarvam Saaras v4 instead. `browser` uses Chrome’s Web Speech API on the device (no key, noticeably weaker on Hinglish and brand names). An explicit provider with no key falls back to the browser. |
 | `SARVAM_API_KEY` | optional | empty | Sarvam subscription key. Sent as `api-subscription-key`. Catalogue names are passed as Saaras v4 keyterms. |
 | `OPENAI_API_KEY` | optional (recommended) | empty | Server speech-to-text (`gpt-transcribe`, the live demo uses this), and intent parsing when `LLM_PROVIDER=openai`. Kept server-side only; never sent to the browser. |
 | `LLM_PROVIDER` | optional | empty → rules | `openai` or `groq`. Anything else, or a missing key, uses the deterministic rule parser (English, Hinglish and Hindi). The model is never asked to compute money. |
 | `GROQ_API_KEY` | optional | empty | Groq key for OpenAI-compatible chat completions when `LLM_PROVIDER=groq`. |
 | `LLM_MODEL` | optional | `gpt-4.1-mini` (OpenAI) or `llama-3.3-70b-versatile` (Groq) | Overrides the chat model. |
-| `STT_MODEL` | optional | `gpt-transcribe` or `saaras:v4` | Overrides the transcription model. `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1` still work (single `language` + prompt with item names) but OpenAI deprecated them (shutdown 26 Feb 2027) and they scored lower in our audio check. |
-| `SARVAM_MODE` / `SARVAM_LANGUAGE` | optional | per language (see above) | Override Saaras v4 `mode` (`transcribe`, `translit`, `codemix`, …) and `language_code` (`en-IN`, `hi-IN`, `unknown`). |
+| `STT_MODEL` | optional | `gpt-transcribe` or `saaras:v4` | Overrides the transcription model. `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1` still work (no single language code; item names in the prompt) but OpenAI deprecated them (shutdown 26 Feb 2027) and they scored lower in our audio check. |
+| `SARVAM_MODE` / `SARVAM_LANGUAGE` | optional | `transcribe` / `unknown` | Override Saaras v4 `mode` (`transcribe`, `translit`, `codemix`, …) and `language_code` (`en-IN`, `hi-IN`, `unknown`). The default accepts English, Hinglish and Hindi. |
 | `UPI_VPA` | optional | `billbolo@upi` | Payee VPA in `upi://pay`. Amount is the rounded payable. Replace with the shop’s VPA. |
 | `UPI_PAYEE_NAME` | optional | `Bill Bolo` | Payee name (`pn`) on the UPI URI. |
 | `DATABASE_PATH` | optional | `/data/billbolo.db` in Docker, `data/billbolo.db` locally | SQLite file, used when `DATABASE_URL` is unset. The Docker volume keeps it across restarts. On Vercel this is `/tmp/billbolo.db` and it is wiped on a cold start. |
@@ -137,7 +135,7 @@ The repo also deploys to Vercel as-is (this does not change `docker compose up`)
 
 ## WhatsApp
 
-A shopkeeper sends a voice note to the Bill Bolo WhatsApp number. The bot transcribes it, prices a bill with the same parser and GST code as the counter (discount before tax, inclusive GST unless a bill says otherwise), asks at most two short follow-ups if a quantity or a price is missing, and replies with a text summary and a PDF. A customer name, phone, GSTIN or state is used when the shopkeeper says it, and is not required. Replies use `WHATSAPP_LANGUAGE`, or `APP_LANGUAGE` when that is unset (`en`, `hinglish`, `hi`). The PDF header uses the shop name from the bill layout when one is saved.
+A shopkeeper sends a voice note to the Bill Bolo WhatsApp number. The bot transcribes it, prices a bill with the same parser and GST code as the counter (discount before tax, inclusive GST unless a bill says otherwise), asks at most two short follow-ups if a quantity or a price is missing, and replies with a text summary and a PDF. A customer name, phone, GSTIN or state is used when the shopkeeper says it, and is not required. The reply and the PDF labels follow the language of that voice note or text message. `WHATSAPP_LANGUAGE`, or `APP_LANGUAGE` when that is unset (`en`, `hinglish`, `hi`), is only the fallback. The PDF header uses the shop name from the bill layout when one is saved.
 
 ```mermaid
 flowchart LR
@@ -195,7 +193,7 @@ Every bill priced from a WhatsApp message is saved as an order (`wa_orders`) bef
 | `WHATSAPP_TOKEN` | to send replies | empty | Permanent system-user token. Sent only as `Authorization: Bearer`. |
 | `WHATSAPP_PHONE_NUMBER_ID` | to send replies | empty | Phone number ID from API setup, not the phone number itself. |
 | `WHATSAPP_GRAPH_VERSION` | optional | `v26.0` | Graph API version in the URL. |
-| `WHATSAPP_LANGUAGE` | optional | `APP_LANGUAGE` | Reply language: `en`, `hinglish`, or `hi`. |
+| `WHATSAPP_LANGUAGE` | optional | `APP_LANGUAGE` | Fallback reply language (`en`, `hinglish`, or `hi`) when a message has no detectable language and no earlier message set one. |
 | `OPENAI_API_KEY` | for voice notes | empty | Existing server speech-to-text. Text messages still work without it. |
 | `DATABASE_URL` | optional | empty | Same database as the rest of the app, including WhatsApp chats. |
 | `WHATSAPP_STATE` | optional | the app database | `memory` to skip the database. |

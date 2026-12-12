@@ -33,6 +33,7 @@ from app.billing import (
     get_active_bill,
     get_or_create_active,
     parsed_for_json,
+    reply_speech,
     serialize_bill,
     owns,
     scoped_key,
@@ -45,7 +46,8 @@ from app.customer import apply_customer
 from app.config import public_config, static_dir, stt_provider
 from app.db import get_db, init_db
 from app.gst import D
-from app.i18n import reset_lang, set_lang
+from app.i18n import current_lang, reset_lang, set_lang
+from app.langdetect import detect_lang
 from app.layout_settings import dumps_layout, loads_layout
 from app.llm import parse_utterance
 from app.models import Bill, Item
@@ -106,6 +108,8 @@ class NewItemOnBill(ItemIn):
 
 class SpeechIn(BaseModel):
     text: str = Field(min_length=1, max_length=600)
+    # Language to speak. Omitted: detected from the phrase, then the on-screen language.
+    lang: str | None = None
 
 
 class CustomerIn(BaseModel):
@@ -389,12 +393,16 @@ def create_app() -> FastAPI:
         result = apply_parsed(db, bill, parsed, body.context)
         db.commit()
         db.refresh(result["bill"])
+        spoken_lang = detect_lang(body.text, fallback=current_lang())
         return {
             "transcript": body.text,
             "parsed": parsed_for_json(parsed),
             "parser": parser_name,
             "effects": result["effects"],
+            # On screen. The header language, not the language that was spoken.
             "speech": result["speech"],
+            "spoken": reply_speech(result, spoken_lang),
+            "speech_lang": spoken_lang,
             "clarify": next((effect for effect in result["effects"] if effect["type"] == "clarify"), None),
             "bill": serialize_bill(result["bill"]),
         }
@@ -549,7 +557,7 @@ def create_app() -> FastAPI:
         from app.tts import synthesize
 
         try:
-            audio = synthesize(payload.text)
+            audio = synthesize(payload.text, payload.lang)
         except RuntimeError as exc:
             raise HTTPException(503, "Spoken replies are not available") from exc
         return Response(content=audio, media_type="audio/mpeg")
