@@ -1181,6 +1181,8 @@ def _complete(question: str, dialect: str, error: str, lang: str, span: tuple[da
         "'Your top customer in {period} was {customer_name}, with {sales_paise} across {bill_count} bills.' "
         "A money placeholder is filled in as rupees already (for example ₹493 or 493 rupees), and an hour placeholder "
         "as a clock time, so never write paise, paisa, पैसे, rupees, रुपये, बजे or PM right after a placeholder. "
+        "Never put a currency symbol or unit around a money placeholder: no ₹, Rs or INR before it and no rupees, रुपये or paise after it. "
+        "Likewise no % after a percent placeholder and no unit such as kg after a quantity placeholder. "
         "chart is bar or none. label_column and value_column are result column names."
     )
     if error:
@@ -1747,26 +1749,38 @@ def _display(column: str, value, row: dict, lang: str = "en", *, spoken: bool = 
     return str(value).strip()
 
 
-def _drop_unit_after_placeholder(template: str, row: dict) -> str:
-    """"{discount_paise} paise" -> "{discount_paise}": the filled money value already says rupees.
+_CUR_BEFORE = r"(?:₹|Rs\.?|INR|rs\.?|रु\.?)"
+_MONEY_AFTER = r"(?:paise|paisa|पैसे|पैसा|rupees?|रुपये|रुपए|rupaye|rupaye|rs\.?|₹|INR)(?![A-Za-z])"
+_HOUR_AFTER = r"(?:बजे|baje|AM|PM|am|pm|o'clock)(?![A-Za-z])"
+_QTY_UNITS = (
+    "kg|kgs|kilogram|kilograms|kilo|kilos|g|gm|gms|gram|grams|l|ltr|litre|litres|liter|liters|ml|"
+    "packet|packets|pack|packs|piece|pieces|pcs|pc|dozen|dozens|bottle|bottles|box|boxes|unit|units|"
+    "किलो|ग्राम|लीटर|पैकेट|पीस|दर्जन"
+)
 
-    Likewise "{hour} बजे" in Hindi, where the hour is filled as "शाम 6 बजे"."""
-    money_units = r"(?:paise|paisa|पैसे|पैसा|rupees?|रुपये|रुपए|rs\.?)(?![A-Za-z])"
-    hour_units = r"(?:बजे|baje|AM|PM|am|pm)(?![A-Za-z])"
 
-    def one(match: re.Match) -> str:
-        name = match.group(1)
-        whole = match.group(0)
+def _clean_template(template: str, row: dict, spoken: bool) -> str:
+    """Remove a currency sign or unit the model wrote around a placeholder whose filled
+    value already carries it: "₹{gst_paise}", "{sales_paise} paise", "{share_pct}%",
+    "{qty_milli} kg", "{hour} बजे". The spoken money value ends in "rupees"/"रुपये"."""
+    out = template
+    for name in set(re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", template)):
         if name not in row:
-            return whole
+            continue
+        ph = r"\{" + re.escape(name) + r"\}"
+        low = name.lower()
         if _money_kind(name) is not None:
-            return re.sub(rf"^(\{{{re.escape(name)}\}})\s+{money_units}", r"\1", whole)
-        if name.lower() in {"hour", "sale_hour", "hour_of_day"}:
-            return re.sub(rf"^(\{{{re.escape(name)}\}})\s+{hour_units}", r"\1", whole)
-        return whole
-
-    pattern = r"\{([A-Za-z_][A-Za-z0-9_]*)\}(?:\s+\S+)?"
-    return re.sub(pattern, one, template)
+            out = re.sub(rf"{_CUR_BEFORE}\s*({ph})", r"\1", out)
+            out = re.sub(rf"({ph})\s*{_MONEY_AFTER}", r"\1", out)
+        elif any(part in low for part in ("pct", "percent", "share")):
+            out = re.sub(rf"({ph})\s*(?:%|percent|प्रतिशत)(?![A-Za-z])", r"\1", out)
+        elif low == "qty_milli":
+            unit = str(row.get("unit") or "").strip()
+            if unit:
+                out = re.sub(rf"({ph})\s+(?:{_QTY_UNITS})(?![A-Za-z])", r"\1", out)
+        elif low in {"hour", "sale_hour", "hour_of_day"}:
+            out = re.sub(rf"({ph})\s+{_HOUR_AFTER}", r"\1", out)
+    return out
 
 
 def _model_answer(template: str, rows: list[dict], question: str, span: tuple[date, date], lang: str) -> tuple[str, str]:
@@ -1781,7 +1795,6 @@ def _model_answer(template: str, rows: list[dict], question: str, span: tuple[da
     row = rows[0]
     label = _span_label(span, lang)
     template = " ".join((template or "").split())
-    template = _drop_unit_after_placeholder(template, row)
     names = re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", template)
     bare = re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", " ", template)
     usable = (
@@ -1793,13 +1806,15 @@ def _model_answer(template: str, rows: list[dict], question: str, span: tuple[da
     )
     if usable:
         def fill(spoken: bool) -> str:
+            cleaned = _clean_template(template, row, spoken)
+
             def one(match: re.Match) -> str:
                 name = match.group(1)
                 if name == "period":
                     return label
                 return _display(name, row.get(name), row, lang, spoken=spoken)
 
-            return re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", one, template)
+            return re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", one, cleaned)
 
         return fill(True), fill(False)
     parts = [_display(column, value, row, lang) for column, value in row.items() if value is not None and value != ""]

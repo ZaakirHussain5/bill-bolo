@@ -510,3 +510,54 @@ def test_model_path_answers_drop_paise_and_hindi_hour(sample, monkeypatch):
     assert body["path"] == "sql"
     assert "paise" not in body["headline"] and "paise" not in body["speech"]
     assert "₹" in body["headline"]
+
+
+# ---- currency and unit doubling around model placeholders (PR #15) ----------------------
+
+
+def test_currency_sign_before_money_placeholder_is_dropped():
+    from app.reports import _model_answer
+
+    rows = [{"name": "Amul Taaza Milk", "gst_paise": 26953}]
+    speech, headline = _model_answer("{period} mein sabse zyada GST {name} par laga: ₹{gst_paise}.", rows, "q", SPAN_NOV, "hinglish")
+    assert "₹₹" not in headline and "₹269.53." in headline
+    assert "₹" not in speech and speech.count("rupees") == 1
+    for prefix in ("Rs ", "Rs. ", "INR "):
+        _, headline = _model_answer("GST: " + prefix + "{gst_paise}", rows, "q", SPAN_NOV, "en")
+        assert headline == "GST: ₹269.53", headline
+    speech, _ = _model_answer("GST ₹{gst_paise} rupees.", rows, "q", SPAN_NOV, "en")
+    assert speech == "GST 269.53 rupees."
+
+
+def test_percent_and_quantity_units_are_not_doubled():
+    from app.reports import _model_answer
+
+    _, headline = _model_answer("{name} was {share_pct}% of item sales.", [{"name": "Milk", "share_pct": 12.9}], "q", SPAN_NOV, "en")
+    assert headline == "Milk was 12.9% of item sales."
+    speech, headline = _model_answer("{name} sold {qty_milli} kg.", [{"name": "Atta", "qty_milli": 95000, "unit": "kg"}], "q", SPAN_NOV, "en")
+    assert headline == "Atta sold 95 kg." and speech == "Atta sold 95 kg."
+    # a count does not carry its unit, so the word after it stays
+    _, headline = _model_answer("{bill_count} bills had a discount.", [{"bill_count": 14}], "q", SPAN_NOV, "en")
+    assert headline == "14 bills had a discount."
+    # a quantity with no unit keeps a unit the model wrote
+    _, headline = _model_answer("Sold {qty_milli} kg.", [{"qty_milli": 2000, "unit": ""}], "q", SPAN_NOV, "en")
+    assert headline == "Sold 2 kg."
+
+
+def test_model_path_gst_answer_has_one_rupee_sign(sample, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+
+    def plan(_q, _dialect, _error, _lang, span=None):
+        return {
+            "answerable": True,
+            "sql": "SELECT name, SUM(cgst) + SUM(sgst) + SUM(igst) AS gst_paise FROM shop_lines GROUP BY name ORDER BY gst_paise DESC LIMIT 1",
+            "reason": "",
+            "headline": "{period} mein sabse zyada GST {name} par laga: ₹{gst_paise}.",
+            "chart": "none", "label_column": "", "value_column": "", "highlights": [],
+        }
+
+    monkeypatch.setattr("app.reports._complete", plan)
+    body = _ask(sample, "sabse zyada GST kis item par laga?", lang="hinglish")
+    assert body["path"] == "sql"
+    assert "₹₹" not in body["headline"] and "₹" in body["headline"]
+    assert "₹" not in body["speech"] and body["speech"].count("rupees") <= 1
