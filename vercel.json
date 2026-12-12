@@ -10,7 +10,10 @@
   "functions": {
     "api/index.py": {
       "includeFiles": "backend/app/**",
-      "maxDuration": 60
+      "maxDuration": 60,
+      "regions": [
+        "sin1"
+      ]
     }
   },
   "rewrites": [
