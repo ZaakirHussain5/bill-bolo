@@ -135,6 +135,8 @@ def note_question(deps, *, draft_id: str, phone: str, shop: str, kind: str, text
             payload = payload_from_conv(conv)
             payload["rev"] = _rev(before)
         payload["rev"] = _rev(before) + 1
+        if before.get("shop_edited"):
+            question = _current_question(payload, question, conv)
         row = {
             "id": draft_id,
             "shop": shop,
@@ -748,7 +750,10 @@ def note_customer_reply(deps, *, draft: dict, text: str, conv: dict | None, shop
             payload["customer_reply"] = note
         payload["rev"] = _rev(before) + 1
         heard = "\n".join(part for part in (current.get("heard") or "", str(text or "").strip()) if part)
-        row = {**current, "payload": payload, "heard": heard, "status": status_for(payload), "total": _payable(payload)}
+        question = current.get("question") or ""
+        if before.get("shop_edited"):
+            question = _current_question(payload, question, conv)
+        row = {**current, "payload": payload, "heard": heard, "question": question, "status": status_for(payload), "total": _payable(payload)}
         if deps.store.update_draft(row, expect_payload=before):
             return
 
@@ -807,3 +812,35 @@ def _items_in(text: str) -> tuple[list[dict], list[dict]]:
     ]
     choices = payload_from_conv(scratch)["choices"]
     return lines, choices
+
+
+
+def _current_question(payload: dict, question: str, conv: dict | None) -> str:
+    """After a merge, drop a question the shop or the customer has already settled."""
+    lang = payload.get("lang") or "en"
+    pending = (conv or {}).get("pending") if (conv or {}).get("phase") == "asking" else None
+    if pending and pending.get("question"):
+        question = pending["question"]
+    choices = payload.get("choices") or []
+    unpriced = [line for line in payload.get("lines") or [] if not line.get("unit_price")]
+    if not choices and not unpriced and payload.get("lines"):
+        return ""
+    if not choices and question and _looks_like_choice_question(question):
+        if unpriced:
+            from app.whatsapp import copy
+
+            return copy.price_question(unpriced[0].get("name") or "", lang)
+        return ""
+    if not unpriced and question and _looks_like_price_question(question):
+        return ""
+    return question
+
+
+def _looks_like_choice_question(question: str) -> bool:
+    head = question.split(chr(10), 1)[0]
+    return head.startswith(("Which one", "Kaunsa", "कौन सा"))
+
+
+def _looks_like_price_question(question: str) -> bool:
+    head = question.split(chr(10), 1)[0].lower()
+    return "rate" in head or "रेट" in head
