@@ -1127,10 +1127,10 @@ def split_add_remove(text: str) -> tuple[str, list[str]] | None:
 _RETRACT_LEAD = r"(?:(?:no|nope|nahi|nahin|nai|sorry|actually|wait|arre|please|and|aur)\s+)*"
 _DONT_WANT_RE = re.compile(
     r"^" + _RETRACT_LEAD +
-    r"(?:(?:i|we)\s+)?(?:don\s*t|dont|do\s+not|doesn\s*t|does\s+not)\s+(?:want|need)\s+(?:to\s+(?:buy|add)\s+)?(?:any\s+|the\s+)?(?P<name>.+)$"
+    r"(?:(?:i|we)\s+)?(?:don['\u2019\s]?t|dont|do\s+not|doesn\s*t|does\s+not)\s+(?:want|need)\s+(?:to\s+(?:buy|add)\s+)?(?:any\s+|the\s+)?(?P<name>.+)$"
 )
 _DONT_ADD_RE = re.compile(
-    r"^" + _RETRACT_LEAD + r"(?:(?:i|we)\s+)?(?:don\s*t|dont|do\s+not)\s+(?:add|include|put)\s+(?:any\s+|the\s+)?(?P<name>.+)$"
+    r"^" + _RETRACT_LEAD + r"(?:(?:i|we)\s+)?(?:don['\u2019\s]?t|dont|do\s+not)\s+(?:add|include|put)\s+(?:any\s+|the\s+)?(?P<name>.+)$"
 )
 _NOT_LEAD_RE = re.compile(r"^not\s+(?:the\s+)?(?P<name>.+)$")
 _NO_LEAD_RE = re.compile(r"^(?:no|nope)\s+(?:the\s+)?(?P<name>.+)$")
@@ -1187,12 +1187,66 @@ def retraction_target(chunk: str) -> str | None:
 _CLAUSE_SPLIT_RE = re.compile(r"(\s*(?:,|&|\||।)\s*|\s+aur\s+|\s+and\s+|\s+plus\s+|\s+और\s+)", re.I)
 
 
+# Speech-to-text often writes no punctuation at all. A retraction that starts with one of these
+# phrases is still its own clause, so start a new clause in front of it.
+_RUNON_RETRACT_RE = re.compile(
+    r"(?<=\S)\s+(?P<phrase>(?:(?:no|nope|nahi|nahin)\s*,?\s+)?(?:(?:i|we)\s+)?(?:don['\u2019\s]?t|dont|do\s+not)\s+(?:want|need|add|include)\b"
+    r"|(?:remove|delete|cancel)\s+(?!karo\b|kar\b|kardo\b|kar\s+do\b)\S)",
+    re.I,
+)
+_TRAILING_NO_RE = re.compile(r"(?:^|\s)(?:no|nope)$", re.I)
+
+
+def _split_runon_retractions(text: str) -> str:
+    out = []
+    pos = 0
+    for m in _RUNON_RETRACT_RE.finditer(text):
+        if m.start() < pos:
+            continue
+        phrase = m.group("phrase")
+        if not REMOVE_RE.match(for_parse(phrase)) and retraction_target(text[m.start("phrase"):]) is None:
+            continue  # "don't want it", "cancel karo": not a named retraction
+        before = text[pos:m.start()]
+        # Already a clause boundary just before, or nothing said yet: leave it.
+        if not before.strip(" ,") or text[:m.start()].rstrip().endswith((",", "|", "।")):
+            continue
+        # "I don't want Parle G": the subject or a leading "no" belongs to the retraction itself.
+        if re.fullmatch(r"(?:(?:no|nope|nahi|nahin)\s*,?\s*)?(?:i|we)?\s*", for_parse(before)):
+            continue
+        out.append(before)
+        out.append(", ")
+        pos = m.start()
+    out.append(text[pos:])
+    return "".join(out)
+
+
+# "1 packet rice. No, I don't want Parle G." A full stop is dropped by clean_stt, so turn it into a
+# comma first, but only when what follows is a retraction. Elsewhere a full stop still becomes a space.
+_SENTENCE_BEFORE_RETRACT_RE = re.compile(
+    r"(?<=\w)\.\s+(?=(?:(?:no|nope|nahi|nahin|nahiं)\s*,?\s*)?(?:(?:i|we)\s+)?(?:don['\u2019\s]?t|dont|do\s+not)\s+(?:want|need|add|include)\b"
+    r"|(?:no|nope|nahi|nahin)\s*,"
+    r"|(?:remove|delete|cancel|skip|not)\s+\S"
+    r"|\S+(?:\s+\S+){0,3}?\s+(?:nahi|nahin|mat)\s+(?:chahiye|chaiye|do|dena|dijiye)\b"
+    r"|\S+(?:\s+\S+){0,3}?\s+(?:hatao|hata\s+do|nikaal\s+do|nikal\s+do)\b"
+    r"|\S+(?:\s+\S+){0,3}?\s+cancel\s+kar)",
+    re.I,
+)
+
+
+def sentence_breaks_before_retractions(text: str) -> str:
+    return _SENTENCE_BEFORE_RETRACT_RE.sub(", ", text or "")
+
+
 def rewrite_retractions(text: str) -> str:
+    text = _split_runon_retractions(text)
     parts = _CLAUSE_SPLIT_RE.split(text)
     changed = False
     for i in range(0, len(parts), 2):
         target = retraction_target(parts[i])
         if target:
+            if i >= 2 and _TRAILING_NO_RE.search(for_parse(parts[i - 2])):
+                stripped = _TRAILING_NO_RE.sub("", parts[i - 2].rstrip())
+                parts[i - 2] = stripped if stripped.strip(" ,") else ""
             parts[i] = f"{target} hatao"
             changed = True
     return "".join(parts) if changed else text
@@ -1206,7 +1260,7 @@ def parse(text: str) -> dict:
 
 
 def _parse(text: str) -> dict:
-    raw = clean_stt((text or "").strip())
+    raw = clean_stt(sentence_breaks_before_retractions((text or "").strip()))
     if not raw:
         return {"action": "add", "items": []}
     raw = rewrite_retractions(raw)
