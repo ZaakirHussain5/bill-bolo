@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { useLang, type Lang } from "./i18n";
+import { speechLocale, useLang, type Lang } from "./i18n";
 import { MicIcon, Waveform } from "./icons";
 import { speak } from "./speech";
 import type { AppConfig, AskAnswer, AskStep, ReportPayload, ReportPreset } from "./types";
@@ -439,7 +439,9 @@ export function Reports() {
       setPinnedId(id);
       if (answer.focus?.preset) setPreset(answer.focus.preset);
       if (answer.focus?.tab) setTab(answer.focus.tab);
-      void speak(answer.speech, lang === "en" ? "en-IN" : "hi-IN");
+      // The spoken reply follows the question's language, not the app's selected language.
+      const spokenLang = answer.speech_lang ?? lang;
+      void speak(answer.speech, speechLocale(spokenLang), spokenLang);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not answer");
     } finally {
