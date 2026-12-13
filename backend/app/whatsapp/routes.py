@@ -23,11 +23,13 @@ from app.whatsapp.config import (
     replies_live,
     shop_lang,
     simulator_enabled,
+    test_hooks_enabled,
     verify_token,
 )
 from app.whatsapp.deps import get_deps
 from app.whatsapp.flow import apply_statuses, process_batch, run_simulation
-from app.whatsapp.orders import public_order
+from app.whatsapp import drafts
+from app.whatsapp.graph import UnconfiguredGraph
 from app.whatsapp.payloads import iter_messages, iter_statuses
 from app.whatsapp.signature import signatures_match
 from app.whatsapp.store import canon_phone
@@ -120,18 +122,8 @@ def health():
     }
 
 
-@router.get("/orders")
-def list_orders(
-    response: Response,
-    limit: int = Query(30, ge=1, le=100),
-    db: Session = Depends(get_db),
-):
-    """Bills that came in on this shop's WhatsApp number, newest first.
-
-    The automatic demo session can read them. WHATSAPP_ORDERS_VIEWERS narrows
-    that to a list of emails. Senders are masked; no transcript is kept.
-    Orders are scoped by WHATSAPP_PHONE_NUMBER_ID.
-    """
+def _viewer(db: Session) -> None:
+    """Signed in, and on WHATSAPP_ORDERS_VIEWERS when that is set."""
     from app.billing import acting_user_id
     from app.models import User
 
@@ -145,17 +137,204 @@ def list_orders(
             raise HTTPException(403, "WhatsApp orders are limited to the shop owner")
     # Release this read transaction; the store reads on its own connection.
     db.rollback()
+
+
+@router.get("/orders")
+def list_orders(
+    response: Response,
+    limit: int = Query(30, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    """WhatsApp orders for this shop: open ones (needs info or ready) first, then bills.
+
+    The automatic demo session can read them. WHATSAPP_ORDERS_VIEWERS narrows
+    that to a list of emails. Senders are masked. Orders are scoped by
+    WHATSAPP_PHONE_NUMBER_ID.
+    """
+    _viewer(db)
     deps = get_deps()
-    rows = deps.store.list_orders(orders_shop(), limit)
     backend = deps.store.backend()
     response.headers["Cache-Control"] = "no-store"
     return {
-        "orders": [public_order(row) for row in rows],
+        "orders": drafts.merged_orders(deps.store, orders_shop(), limit),
         "storage": backend,
         "durable": backend == "postgres",
         "replies_live": replies_live(),
         "number": display_number(),
     }
+
+
+class LineEditIn(BaseModel):
+    qty: str | None = None
+    unit: str | None = None
+    unit_price: str | None = None
+    gst_rate: str | None = None
+
+
+class AddItemIn(BaseModel):
+    item_id: int
+    qty: str | None = None
+
+
+class ChooseIn(BaseModel):
+    item_id: int
+
+
+def _open_draft(order_id: str) -> dict:
+    draft = get_deps().store.get_draft(order_id)
+    if draft is None or draft.get("shop") != orders_shop():
+        raise HTTPException(404, "Order not found")
+    if draft.get("status") not in drafts.OPEN:
+        raise HTTPException(409, "This order is already billed")
+    return draft
+
+
+def _edited(draft: dict, change) -> dict:
+    try:
+        payload = change(draft.get("payload") or {})
+        saved = drafts.save_edit(get_deps(), draft, payload)
+    except drafts.DraftError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"order": drafts.public_draft(saved)}
+
+
+def _item(db: Session, item_id: int):
+    from app.models import Item
+
+    item = db.get(Item, item_id)
+    db.rollback()
+    return item
+
+
+@router.patch("/orders/{order_id:path}/lines/{index}")
+def edit_line(order_id: str, index: int, body: LineEditIn, db: Session = Depends(get_db)):
+    _viewer(db)
+    draft = _open_draft(order_id)
+    return _edited(draft, lambda payload: drafts.edit_line(payload, index, body.model_dump()))
+
+
+@router.delete("/orders/{order_id:path}/lines/{index}")
+def remove_line(order_id: str, index: int, db: Session = Depends(get_db)):
+    _viewer(db)
+    draft = _open_draft(order_id)
+    return _edited(draft, lambda payload: drafts.remove_line(payload, index))
+
+
+@router.post("/orders/{order_id:path}/lines")
+def add_line(order_id: str, body: AddItemIn, db: Session = Depends(get_db)):
+    _viewer(db)
+    item = _item(db, body.item_id)
+    draft = _open_draft(order_id)
+    return _edited(draft, lambda payload: drafts.add_item(payload, item, body.qty))
+
+
+@router.post("/orders/{order_id:path}/choices/{index}")
+def choose(order_id: str, index: int, body: ChooseIn, db: Session = Depends(get_db)):
+    _viewer(db)
+    item = _item(db, body.item_id)
+    draft = _open_draft(order_id)
+    return _edited(draft, lambda payload: drafts.choose(payload, index, item))
+
+
+@router.delete("/orders/{order_id:path}/choices/{index}")
+def drop_choice(order_id: str, index: int, db: Session = Depends(get_db)):
+    _viewer(db)
+    draft = _open_draft(order_id)
+    return _edited(draft, lambda payload: drafts.drop_choice(payload, index))
+
+
+@router.post("/orders/{order_id:path}/finish")
+def finish_order(order_id: str, db: Session = Depends(get_db)):
+    """Make the bill and try the WhatsApp reply. A failed reply is shown on the order."""
+    _viewer(db)
+    draft = _open_draft(order_id)
+    deps = get_deps()
+    graph = UnconfiguredGraph() if drafts.is_test_phone(draft.get("phone") or "") else None
+    try:
+        drafts.finish(deps, draft, graph=graph)
+    except drafts.DraftError as exc:
+        raise HTTPException(409 if "already" in str(exc) else 400, str(exc)) from None
+    row = next((o for o in deps.store.list_orders(orders_shop(), 100) if o["id"] == order_id), None)
+    if row is None:
+        raise HTTPException(500, "The bill was made but could not be read back")
+    return {"order": drafts.public_billed(row, deps.store.get_draft(order_id))}
+
+
+@router.post("/orders/{order_id:path}/discard")
+def discard_order(order_id: str, db: Session = Depends(get_db)):
+    _viewer(db)
+    draft = _open_draft(order_id)
+    try:
+        drafts.discard(get_deps(), draft)
+    except drafts.DraftError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"ok": True, "id": order_id}
+
+
+@router.get("/orders/{order_id:path}/pdf")
+def order_pdf(order_id: str, db: Session = Depends(get_db)):
+    _viewer(db)
+    draft = get_deps().store.get_draft(order_id)
+    if draft is None or draft.get("shop") != orders_shop() or draft.get("status") != "billed":
+        raise HTTPException(404, "Bill not found")
+    built = drafts.rebuild_pdf(draft)
+    if built is None:
+        raise HTTPException(404, "Bill not found")
+    pdf, filename = built
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
+class TestIncomingIn(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    phone: str = "15550100001"
+
+
+@router.post("/test/incoming")
+def test_incoming(body: TestIncomingIn, db: Session = Depends(get_db)):
+    """Preview and local testing only: play a text order through the real handler.
+
+    404 in production. Signed-in only. Replies are captured, never sent, and the
+    sender must be a fictional 1-555-01xx number.
+    """
+    if not test_hooks_enabled():
+        raise HTTPException(404, "not found")
+    _viewer(db)
+    phone = canon_phone(body.phone)
+    if not drafts.is_test_phone(phone):
+        raise HTTPException(400, "Use a fictional 1555010xxxx number")
+    from app.i18n import reset_lang, set_lang
+    from app.whatsapp.deps import Deps
+    from app.whatsapp.flow import handle_message, public_messages
+    from app.whatsapp.graph import CaptureGraph, GraphError
+    from app.whatsapp.payloads import text_message
+
+    class TestGraph(CaptureGraph):
+        """Keeps the reply for the response, then reports it as not sent, which is the truth."""
+
+        def send_text(self, to, body):
+            super().send_text(to, body)
+            raise GraphError("Test order: replies are not sent")
+
+        def send_document(self, to, data, filename, caption):
+            super().send_document(to, data, filename, caption)
+            raise GraphError("Test order: replies are not sent")
+
+    deps = get_deps()
+    graph = TestGraph()
+    local = Deps(store=deps.store, graph=graph, transcribe=deps.transcribe)
+    mid = f"wamid.test.{drafts.new_id()}"
+    lang = shop_lang()
+    token = set_lang(lang)
+    try:
+        handle_message(text_message(phone, body.text, mid), local, lang)
+    finally:
+        reset_lang(token)
+    replies = [{"type": m["type"], "body": m.get("body") or m.get("caption") or ""} for m in public_messages(graph.sent)]
+    return {"message_id": mid, "replies": replies}
 
 
 @router.post("/simulate")

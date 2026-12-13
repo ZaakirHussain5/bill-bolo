@@ -3,7 +3,9 @@
 An order is written as soon as the bill is priced, before any reply goes out,
 then its delivery state moves along: `sending` -> `accepted` (Meta took the
 reply) -> `sent` / `delivered` / `read` from Meta's status callbacks, or
-`failed`. Only a masked sender is stored. The speech transcript is never stored.
+`failed`. Only a masked sender is stored on the order row. The editable draft
+(drafts.py, table wa_drafts) keeps the full number, to send the bill, and what
+was heard, for the signed-in WhatsApp tab only. The billing screen never shows it.
 """
 
 from __future__ import annotations

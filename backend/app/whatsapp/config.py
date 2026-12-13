@@ -40,6 +40,13 @@ def simulator_enabled() -> bool:
     return env("WHATSAPP_SIMULATOR") == "1"
 
 
+def test_hooks_enabled() -> bool:
+    """The signed-in test hook: on with the simulator, or on a Vercel preview. Never in production."""
+    if env("VERCEL_ENV") == "production":
+        return False
+    return simulator_enabled() or env("VERCEL_ENV") == "preview"
+
+
 def allow_unsigned() -> bool:
     """Local only. Production must set WHATSAPP_APP_SECRET and leave this unset."""
     return env("WHATSAPP_ALLOW_UNSIGNED") == "1"

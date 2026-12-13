@@ -263,6 +263,48 @@ export type WhatsAppOrder = {
   total: string;
   customer_name: string;
   delivery: { status: WhatsAppDelivery; error: string; updated_at: string };
+  /** needs_info and pending are open for editing; billed is final. */
+  status?: WhatsAppOrderStatus;
+  question?: string;
+  heard?: string;
+  lines?: WhatsAppDraftLine[];
+  choices?: WhatsAppChoice[];
+  blockers?: { kind: "choice" | "price" | "empty"; index: number; name: string }[];
+  totals?: { subtotal: string; discount: string; taxable: string; gst: string; round_off: string; payable: string };
+  has_pdf?: boolean;
+  share_text?: string;
+  edited?: boolean;
+};
+
+export type WhatsAppOrderStatus = "needs_info" | "pending" | "billing" | "billed";
+
+export type WhatsAppDraftLine = {
+  index: number;
+  item_id: number | null;
+  name: string;
+  name_hi: string;
+  qty: string;
+  unit: string;
+  unit_price: string;
+  gst_rate: string;
+  amount: string | null;
+};
+
+export type WhatsAppCandidate = {
+  item_id: number;
+  name: string;
+  name_hi: string;
+  unit: string;
+  price: string;
+  gst_rate: string;
+};
+
+export type WhatsAppChoice = {
+  index: number;
+  heard: string;
+  qty: string;
+  unit: string;
+  candidates: WhatsAppCandidate[];
 };
 
 export type WhatsAppOrdersResponse = {

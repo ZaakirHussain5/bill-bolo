@@ -9,7 +9,7 @@ import uuid
 from app.db import SessionLocal
 from app.i18n import reset_lang, set_lang
 from app.langdetect import detect_lang
-from app.whatsapp import copy
+from app.whatsapp import copy, drafts
 from app.whatsapp.audio import prepare_audio
 from app.whatsapp.config import orders_shop, shop_lang
 from app.whatsapp.graph import GraphError
@@ -51,9 +51,26 @@ def handle_message(message: dict, deps, lang: str) -> None:
             return
         conv = existing or new_conversation(phone, reply_lang)
         outcome = step(conv, text, reply_lang, deps.store.next_bill_number)
+        # One order id per conversation round, so the answers update the same order.
+        draft_id = str(conv.get("draft_id") or mid or drafts.new_id())
+        asking = conv.get("phase") == "asking" and bool(conv.get("pending"))
+        if asking:
+            conv["draft_id"] = draft_id
+        else:
+            conv.pop("draft_id", None)
         deps.store.save_conv(phone, conv)
+        order_kind = "voice" if kind == "audio" else "text"
         if outcome.order:
-            _deliver_order(deps, phone, mid, outcome, reply_lang, "voice" if kind == "audio" else "text")
+            _note(drafts.note_billed, deps, draft_id=draft_id, phone=phone, kind=order_kind, text=text, outcome=outcome)
+            _deliver_order(deps, phone, draft_id, outcome, reply_lang, order_kind)
+        elif asking:
+            question = str((conv.get("pending") or {}).get("question") or "")
+            _note(drafts.note_question, deps, draft_id=draft_id, phone=phone, kind=order_kind, text=text, conv=conv, question=question)
+            wamids, error = _send(deps, phone, outcome, reply_lang, collect=True)
+            try:
+                deps.store.set_delivery(draft_id, "failed" if error else "accepted", error, tuple(w for w in wamids if w))
+            except Exception:
+                log.exception("WhatsApp question delivery state could not be saved")
         else:
             _send(deps, phone, outcome, reply_lang)
         deps.store.finish(mid)
@@ -210,16 +227,34 @@ def apply_statuses(statuses: list[dict], deps) -> None:
             log.exception("WhatsApp status could not be saved")
 
 
-def _send(deps, phone: str, outcome, lang: str) -> None:
-    for message in outcome.messages:
-        if message.kind == "text":
-            deps.graph.send_text(phone, message.body)
-        elif message.kind == "document":
-            try:
-                deps.graph.send_document(phone, message.pdf, message.filename, message.caption)
-            except Exception:
-                log.warning("WhatsApp PDF send failed")
-                deps.graph.send_text(phone, copy.pdf_failed(lang))
+def _send(deps, phone: str, outcome, lang: str, collect: bool = False):
+    """Send the replies. With collect, a send error is returned instead of raised."""
+    wamids: list[str] = []
+    try:
+        for message in outcome.messages:
+            if message.kind == "text":
+                wamids.append(deps.graph.send_text(phone, message.body) or "")
+            elif message.kind == "document":
+                try:
+                    wamids.append(deps.graph.send_document(phone, message.pdf, message.filename, message.caption) or "")
+                except Exception:
+                    log.warning("WhatsApp PDF send failed")
+                    wamids.append(deps.graph.send_text(phone, copy.pdf_failed(lang)) or "")
+    except Exception as exc:
+        if not collect:
+            raise
+        error = _short(exc)
+        log.warning("WhatsApp question reply failed: %s", error)
+        return wamids, error
+    return wamids, ""
+
+
+def _note(fn, deps, **kwargs) -> None:
+    """Keep the order for the editor. A storage hiccup must not stop the reply."""
+    try:
+        fn(deps, shop=orders_shop(), **kwargs)
+    except Exception:
+        log.exception("WhatsApp order draft could not be saved")
 
 
 def _text_of(message: dict, deps) -> str | None:
