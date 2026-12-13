@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import copy as _copy
 import logging
+import re
 import uuid
 
 from app.db import SessionLocal
@@ -40,7 +42,7 @@ def handle_message(message: dict, deps, lang: str) -> None:
         existing = deps.store.get_conv(phone)
         prior = str((existing or {}).get("lang") or lang)
         # A bare "90" or "skip" keeps the language of the previous message.
-        reply_lang = detect_lang(text, fallback=prior) if text else prior
+        reply_lang = message_lang(text, prior) if text else prior
         if text is None:
             deps.graph.send_text(phone, copy.send_voice_or_text(reply_lang))
             deps.store.finish(mid)
@@ -50,17 +52,44 @@ def handle_message(message: dict, deps, lang: str) -> None:
             deps.store.finish(mid)
             return
         conv = existing or new_conversation(phone, reply_lang)
-        outcome = step(conv, text, reply_lang, deps.store.next_bill_number)
         # One order id per conversation round, so the answers update the same order.
         draft_id = str(conv.get("draft_id") or mid or drafts.new_id())
+        edited = _shop_edited_draft(deps, phone, conv.get("draft_id"))
+        if edited is not None:
+            draft_id = edited["id"]
+            _sync_conv_from_draft(conv, edited)
+        conv["reply_ctx"] = {
+            "text": text,
+            "asking": conv.get("phase") == "asking" and bool(conv.get("pending")),
+            "pending": _copy.deepcopy(conv.get("pending")),
+            "lines": _copy.deepcopy(conv.get("lines") or []),
+            "choices": drafts.payload_from_conv(conv)["choices"],
+        }
+        if edited is not None:
+            # The shop is finishing this order on screen. The chat must not bill it on its own.
+            conv["hold_bill"] = True
+        outcome = step(conv, text, reply_lang, deps.store.next_bill_number)
+        conv.pop("hold_bill", None)
         asking = conv.get("phase") == "asking" and bool(conv.get("pending"))
+        held = bool(outcome.held)
         if asking:
             conv["draft_id"] = draft_id
         else:
             conv.pop("draft_id", None)
         deps.store.save_conv(phone, conv)
         order_kind = "voice" if kind == "audio" else "text"
-        if outcome.order:
+        if held and edited is not None:
+            conv["draft_id"] = draft_id
+            deps.store.save_conv(phone, conv)
+            _note(
+                drafts.note_customer_reply,
+                deps,
+                draft=edited,
+                text=text,
+                conv=conv,
+            )
+            _send(deps, phone, outcome, reply_lang)
+        elif outcome.order:
             _note(drafts.note_billed, deps, draft_id=draft_id, phone=phone, kind=order_kind, text=text, outcome=outcome)
             _deliver_order(deps, phone, draft_id, outcome, reply_lang, order_kind)
         elif asking:
@@ -83,6 +112,116 @@ def handle_message(message: dict, deps, lang: str) -> None:
                 deps.graph.send_text(phone, copy.went_wrong(reply_lang))
             except Exception:
                 log.warning("WhatsApp error reply failed")
+
+
+def _shop_edited_draft(deps, phone: str, draft_id) -> dict | None:
+    """The open order for this customer, if the shop has edited it on the orders screen."""
+    try:
+        draft = deps.store.get_draft(str(draft_id)) if draft_id else None
+        if draft is None or draft.get("status") not in drafts.OPEN:
+            draft = deps.store.find_open_draft(orders_shop(), phone)
+        if draft and draft.get("status") in drafts.OPEN and (draft.get("payload") or {}).get("shop_edited"):
+            return draft
+    except Exception:
+        log.warning("WhatsApp draft lookup failed")
+    return None
+
+
+def _sync_conv_from_draft(conv: dict, draft: dict) -> None:
+    """Continue the chat from the order as the shop left it, not from the older chat state."""
+    payload = draft.get("payload") or {}
+    conv["lines"] = _copy.deepcopy(payload.get("lines") or [])
+    conv["effects"] = [
+        {
+            "type": "ambiguous",
+            "heard": choice.get("heard") or "",
+            "name": choice.get("heard") or "",
+            "qty": choice.get("qty") or "1",
+            "unit": choice.get("unit") or None,
+            "candidates": _copy.deepcopy(choice.get("candidates") or []),
+        }
+        for choice in payload.get("choices") or []
+    ]
+    conv["customer"] = dict(payload.get("customer") or {"name": "", "phone": "", "gstin": "", "state": ""})
+    conv["discount_kind"] = payload.get("discount_kind") or ""
+    conv["discount_value"] = str(payload.get("discount_value") or "0")
+    conv["gst_mode"] = payload.get("gst_mode") or "inclusive"
+    if payload.get("created"):
+        conv["created_at"] = payload["created"]
+    pending = conv.get("pending") if conv.get("phase") == "asking" else None
+    if pending and not _pending_still_open(pending, payload):
+        # The shop already answered this question on screen.
+        conv["pending"] = None
+        conv["phase"] = "ready"
+        pending = None
+    if not pending:
+        # Whatever the order still lacks is what the customer's next reply answers.
+        nxt = _open_question(payload, conv.get("lang") or "en")
+        if nxt:
+            conv["pending"] = nxt
+            conv["phase"] = "asking"
+    conv["draft_id"] = draft["id"]
+
+
+def _pending_still_open(pending: dict, payload: dict) -> bool:
+    kind = pending.get("kind")
+    if kind == "which":
+        heard = str(pending.get("heard") or "").strip().casefold()
+        return any(str(c.get("heard") or "").strip().casefold() == heard for c in payload.get("choices") or [])
+    if kind == "price":
+        name = pending.get("line_name")
+        return any(line.get("name") == name and not line.get("unit_price") for line in payload.get("lines") or [])
+    if kind in {"need_qty", "need_item", "no_item"}:
+        return not payload.get("lines")
+    return False
+
+
+# Plain English words that can stand alone as a message.
+_ENGLISH_WORDS = {
+    "hello", "hi", "bill", "total", "milk", "soap", "rice", "sugar", "salt", "oil", "bread", "eggs",
+    "butter", "tea", "coffee", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+}
+
+_SHORT_ANSWERS = {"skip", "ok", "okay", "yes", "no", "haan", "ha", "nahi", "ji"}
+
+
+def message_lang(text: str, prior: str) -> str:
+    """Language for this message's reply, judged per message.
+
+    Devanagari is Hindi and roman Hindi words are Hinglish. A Latin message with
+    no Hindi words ("one soap and one kilo quinoa", "quinoa") is English, even if
+    the shop default or the previous message was Hinglish. Only a bare number or
+    a one-word answer such as "2", "skip" or "Santoor" keeps the previous language.
+    """
+    # Ambiguous text comes back as whichever fallback it is given.
+    as_en = detect_lang(text, fallback="en")
+    as_hi = detect_lang(text, fallback="hi")
+    if as_en == as_hi:
+        return as_en
+    words = re.findall(r"[A-Za-z]+", text or "")
+    if len(words) >= 2:
+        return "en"
+    if len(words) == 1 and words[0].lower() in _ENGLISH_WORDS:
+        return "en"
+    return prior or "en"
+
+
+def _open_question(payload: dict, lang: str) -> dict | None:
+    choices = payload.get("choices") or []
+    if choices:
+        choice = choices[0]
+        return {
+            "kind": "which",
+            "question": "",
+            "candidates": _copy.deepcopy(choice.get("candidates") or []),
+            "qty": choice.get("qty") or "1",
+            "unit": choice.get("unit") or None,
+            "heard": choice.get("heard") or "",
+        }
+    for line in payload.get("lines") or []:
+        if not line.get("unit_price"):
+            return {"kind": "price", "question": "", "line_name": line.get("name")}
+    return None
 
 
 def process_batch(messages: list[dict]) -> None:

@@ -10,8 +10,8 @@ from app.i18n import t, unit_word
 
 _SKIP = {
     "en": "Say skip to leave it out.",
-    "hinglish": "Chhodna ho to skip boliye.",
-    "hi": "छोड़ना हो तो skip बोलिए।",
+    "hinglish": "Nahi chahiye to skip likhiye.",
+    "hi": "नहीं चाहिए तो skip लिखिए।",
 }
 _PRICE = {
     "en": "What is the rate for {name}? For example, 80.",
@@ -25,12 +25,12 @@ _COULD_NOT = {
 }
 _DIDNT_HEAR = {
     "en": "I couldn't hear that. Send the voice note again, or type the items.",
-    "hinglish": "Awaaz clear nahi thi. Voice note dobara bhejo, ya items type karo.",
+    "hinglish": "Awaaz saaf nahi aayi. Voice note dobara bhejiye, ya items type kijiye.",
     "hi": "आवाज़ साफ़ नहीं थी। वॉइस नोट दोबारा भेजिए, या सामान टाइप कीजिए।",
 }
 _SEND_VOICE = {
     "en": "Send a voice note or type the items.",
-    "hinglish": "Voice note bhejo, ya items type karo.",
+    "hinglish": "Voice note bhejiye, ya items type kijiye.",
     "hi": "वॉइस नोट भेजिए, या सामान टाइप कीजिए।",
 }
 _WENT_WRONG = {
@@ -107,7 +107,7 @@ def price_question(name: str, lang: str) -> str:
 
 
 def which_question(candidates: list[dict], lang: str) -> str:
-    lines = [t("which", lang)]
+    lines = [ask("which", lang)]
     for index, candidate in enumerate(candidates, start=1):
         lines.append(f"{index}. {candidate['name']} (₹{candidate['price']})")
     lines.append(skip_hint(lang))
@@ -220,3 +220,44 @@ def summary_text(
 def caption(number: int, payable: Decimal, lang: str) -> str:
     lab = labels(lang)
     return f"{lab['bill']} #{number} · {rupee(payable)}"
+
+
+# Follow-up questions the billing parser writes, reworded for a WhatsApp customer.
+_ASK = {
+    "ask_items": {
+        "en": "Sorry, I didn't catch an item. Which items should I add?",
+        "hinglish": "Koi item samajh nahi aaya. Kaunse items bhejne hain?",
+        "hi": "कोई सामान समझ नहीं आया। कौन से सामान भेजने हैं?",
+    },
+    "ask_item": {
+        "en": "Which item do you want {qty} of?",
+        "hinglish": "{qty} kaunsa item chahiye?",
+        "hi": "{qty} कौन सा सामान चाहिए?",
+    },
+    "which": {
+        "en": "Which one?",
+        "hinglish": "Kaunsa chahiye?",
+        "hi": "कौन सा चाहिए?",
+    },
+}
+
+
+def ask(key: str, lang: str, **kwargs) -> str:
+    return say(_ASK[key], lang, **kwargs)
+
+
+def clarify_question(effect: dict, lang: str) -> str:
+    """A clarify question from the parser, in WhatsApp wording for this language."""
+    from app.billing import _clarify_text
+
+    ctx = effect.get("context") or {}
+    kind = effect.get("kind") or ctx.get("kind")
+    if kind == "no_item":
+        return ask("ask_items", lang)
+    if kind == "need_item":
+        from app.i18n import unit_word
+
+        qty = str(ctx.get("qty") or "")
+        label = f"{qty} {unit_word(ctx.get('unit'), lang)}".strip()
+        return ask("ask_item", lang, qty=label)
+    return _clarify_text(effect, lang)

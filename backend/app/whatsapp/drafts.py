@@ -121,19 +121,27 @@ def status_for(payload: dict) -> str:
 
 def note_question(deps, *, draft_id: str, phone: str, shop: str, kind: str, text: str, conv: dict, question: str) -> None:
     """The bot asked something. Keep the order as it stands so the shop can finish it."""
-    existing = deps.store.get_draft(draft_id) or {}
-    if existing.get("status") and existing["status"] not in OPEN:
-        return
-    heard = "\n".join(part for part in (existing.get("heard") or "", text.strip()) if part)
-    payload = payload_from_conv(conv)
-    deps.store.save_draft(
-        {
+    for _attempt in range(4):
+        existing = deps.store.get_draft(draft_id) or {}
+        if existing.get("status") and existing["status"] not in OPEN:
+            return
+        heard = "\n".join(part for part in (existing.get("heard") or "", text.strip()) if part)
+        before = existing.get("payload") or {}
+        if before.get("shop_edited"):
+            # The shop changed this order on the orders screen. Keep those edits and
+            # fold the customer's message in, rather than replacing the order.
+            payload = merge_customer_reply(before, conv.get("reply_ctx") or {}, conv)
+        else:
+            payload = payload_from_conv(conv)
+            payload["rev"] = _rev(before)
+        payload["rev"] = _rev(before) + 1
+        row = {
             "id": draft_id,
             "shop": shop,
             "phone": phone,
             "sender_masked": mask_phone(phone),
             "kind": existing.get("kind") or kind,
-            "status": "needs_info",
+            "status": status_for(payload) if before.get("shop_edited") else "needs_info",
             "created_at": existing.get("created_at") or now_iso(),
             "payload": payload,
             "question": question,
@@ -141,12 +149,20 @@ def note_question(deps, *, draft_id: str, phone: str, shop: str, kind: str, text
             "total": _payable(payload),
             "delivery": "sending",
         }
-    )
+        if not existing:
+            deps.store.save_draft(row)
+            return
+        if deps.store.update_draft(row, expect_payload=before):
+            return
+    log.warning("WhatsApp order kept changing while a customer message was saved")
 
 
 def note_billed(deps, *, draft_id: str, phone: str, shop: str, kind: str, text: str, outcome) -> None:
     """The chat finished a bill on its own. Kept so the orders view can rebuild the PDF."""
     existing = deps.store.get_draft(draft_id) or {}
+    if existing.get("status") in OPEN and (existing.get("payload") or {}).get("shop_edited"):
+        note_customer_reply(deps, draft=existing, text=text, conv=None)
+        return
     heard = "\n".join(part for part in (existing.get("heard") or "", (text or "").strip()) if part)
     bill = outcome.bill or {}
     payload = {**(existing.get("payload") or {}), "bill": bill}
@@ -307,10 +323,28 @@ def drop_choice(payload: dict, index: int) -> dict:
     return payload
 
 
-def save_edit(deps, draft: dict, payload: dict) -> dict:
-    draft = {**draft, "payload": payload, "status": status_for(payload), "total": _payable(payload)}
-    deps.store.save_draft(draft)
-    return deps.store.get_draft(draft["id"]) or draft
+class StaleDraft(DraftError):
+    """The order changed since the screen read it."""
+
+
+def _rev(payload: dict | None) -> int:
+    try:
+        return int((payload or {}).get("rev") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def save_edit(deps, draft: dict, payload: dict, seen: dict | None = None) -> dict:
+    """Save a shop edit. ``seen`` is the payload the caller read; a mismatch raises StaleDraft."""
+    before = draft.get("payload") or {}
+    payload = {**payload, "shop_edited": True, "rev": _rev(before) + 1}
+    updated = {**draft, "payload": payload, "status": status_for(payload), "total": _payable(payload)}
+    if not deps.store.update_draft(updated, expect_payload=seen if seen is not None else before):
+        raise StaleDraft(STALE_MESSAGE)
+    return deps.store.get_draft(draft["id"]) or updated
+
+
+STALE_MESSAGE = "This order changed since you opened it. It has been refreshed; check it and try again."
 
 
 # ---- finishing -------------------------------------------------------------------
@@ -516,6 +550,19 @@ def public_draft(draft: dict) -> dict:
         "items": [],
         "unpriced": [],
         "customer_name": ((payload.get("customer") or {}).get("name") or "").strip(),
+        "discount_kind": payload.get("discount_kind") or "",
+        "discount_value": str(payload.get("discount_value") or "0"),
+        "rev": _rev(payload),
+        "shop_edited": bool(payload.get("shop_edited")),
+        "customer_reply": (
+            {
+                "count": int((payload.get("customer_reply") or {}).get("count") or 0),
+                "text": str((payload.get("customer_reply") or {}).get("text") or ""),
+                "at": str((payload.get("customer_reply") or {}).get("at") or ""),
+            }
+            if payload.get("customer_reply")
+            else None
+        ),
         "delivery": {
             "status": draft.get("delivery") or "sending",
             "error": draft.get("delivery_error") or "",
@@ -543,3 +590,220 @@ def merged_orders(store, shop: str, limit: int) -> list[dict]:
     open_ = [public_draft(draft) for draft in drafts if draft.get("status") in OPEN | {"billing"}]
     billed = [public_billed(row, by_id.get(row["id"])) for row in store.list_orders(shop, limit)]
     return open_ + billed
+
+
+# ---- customer replies after the shop edited -------------------------------------
+
+
+def _key(line: dict) -> str:
+    if line.get("item_id"):
+        return f"id:{line['item_id']}"
+    return "name:" + str(line.get("name") or "").strip().casefold()
+
+
+def _choice_key(choice: dict) -> str:
+    return str(choice.get("heard") or "").strip().casefold()
+
+
+def _same_pending(a: dict | None, b: dict | None) -> bool:
+    if not a or not b:
+        return False
+    if (a.get("kind") or "") != (b.get("kind") or ""):
+        return False
+    if a.get("kind") == "which":
+        return str(a.get("heard") or "").strip().casefold() == str(b.get("heard") or "").strip().casefold()
+    if a.get("kind") == "price":
+        return str(a.get("line_name") or "") == str(b.get("line_name") or "")
+    return True
+
+
+def _find_choice(payload: dict, heard: str) -> int | None:
+    needle = str(heard or "").strip().casefold()
+    for index, choice in enumerate(payload.get("choices") or []):
+        if _choice_key(choice) == needle:
+            return index
+    return None
+
+
+def _add_new(payload: dict, line: dict) -> None:
+    """Add a line the customer asked for. An item already on the order keeps the shop's quantity."""
+    for current in payload.get("lines") or []:
+        if _key(current) == _key(line):
+            return
+    if len(payload.setdefault("lines", [])) >= MAX_LINES:
+        return
+    payload["lines"].append(_clean_line(line))
+
+
+def merge_customer_reply(before: dict, ctx: dict, conv: dict) -> dict:
+    """Fold a customer message into an order the shop edited.
+
+    The shop's lines, quantities, rates, removals, customer and discount stay as
+    the shop left them. A pending question is answered only if the shop has not
+    answered it already, and items the customer newly asked for are added.
+    """
+    merged = _copy.deepcopy(before)
+    merged.setdefault("lines", [])
+    merged.setdefault("choices", [])
+    after = payload_from_conv(conv)
+    pre_lines = {_key(line): line for line in ctx.get("lines") or []}
+    pre_choices = {_choice_key(choice) for choice in ctx.get("choices") or []}
+    pending = ctx.get("pending") if ctx.get("asking") else None
+    answered = bool(pending) and not _same_pending(pending, conv.get("pending"))
+
+    if pending and answered:
+        kind = pending.get("kind")
+        if kind == "which":
+            index = _find_choice(merged, pending.get("heard") or "")
+            if index is not None:
+                choice = merged["choices"][index]
+                allowed = {c.get("item_id") for c in choice.get("candidates") or []}
+                picked = [
+                    line
+                    for line in after["lines"]
+                    if line.get("item_id") in allowed and _key(line) not in pre_lines
+                ]
+                del merged["choices"][index]
+                for line in picked:
+                    _add_new(merged, line)
+        elif kind == "price":
+            name = pending.get("line_name")
+            priced = next((line for line in after["lines"] if line.get("name") == name and line.get("unit_price")), None)
+            for line in merged["lines"]:
+                if line.get("name") == name and not line.get("unit_price") and priced:
+                    line["unit_price"] = priced["unit_price"]
+                    if priced.get("gst_rate"):
+                        line["gst_rate"] = priced["gst_rate"]
+        elif kind in {"need_qty", "need_item", "no_item"}:
+            for line in after["lines"]:
+                if _key(line) not in pre_lines:
+                    _add_new(merged, line)
+
+    # The bot was waiting on a question and the reply did not answer it, but it
+    # named items ("aur do maggi"). Add those; the open question stays open.
+    if pending and not answered and not is_skip_text(ctx.get("text") or ""):
+        extra_lines, extra_choices = _items_in(str(ctx.get("text") or ""))
+        for line in extra_lines:
+            _add_new(merged, line)
+        for choice in extra_choices:
+            if _find_choice(merged, choice.get("heard") or "") is None:
+                merged["choices"].append(choice)
+
+    # Items the customer newly asked for (a fresh list, or extra items).
+    fresh_round = not ctx.get("asking")
+    for line in after["lines"]:
+        key = _key(line)
+        if key in pre_lines and not fresh_round:
+            continue
+        if key in pre_lines and fresh_round:
+            # Same item again in a new message: the shop's quantity stands.
+            continue
+        if pending and answered and pending.get("kind") == "which":
+            continue
+        if pending and answered and pending.get("kind") in {"need_qty", "need_item", "no_item"}:
+            continue
+        _add_new(merged, line)
+    for choice in after["choices"]:
+        key = _choice_key(choice)
+        if key in pre_choices and not fresh_round:
+            continue
+        if _find_choice(merged, choice.get("heard") or "") is None:
+            merged["choices"].append(_copy.deepcopy(choice))
+
+    # A customer or discount the customer volunteered fills a blank only.
+    customer = dict(after.get("customer") or {})
+    current = dict(merged.get("customer") or {})
+    for field, value in customer.items():
+        if value and not current.get(field):
+            current[field] = value
+    merged["customer"] = current
+    if (after.get("discount_kind") or "") and not (merged.get("discount_kind") or ""):
+        merged["discount_kind"] = after["discount_kind"]
+        merged["discount_value"] = after.get("discount_value") or "0"
+
+    note = dict(merged.get("customer_reply") or {})
+    note["count"] = int(note.get("count") or 0) + 1
+    note["text"] = str(ctx.get("text") or "").strip()[:300]
+    note["at"] = now_iso()
+    merged["customer_reply"] = note
+    merged["shop_edited"] = True
+    return merged
+
+
+def note_customer_reply(deps, *, draft: dict, text: str, conv: dict | None, shop: str = "") -> None:
+    """Record that the customer wrote again, without touching the shop's edits."""
+    for _attempt in range(4):
+        current = deps.store.get_draft(draft["id"])
+        if not current or current.get("status") not in OPEN:
+            return
+        before = current.get("payload") or {}
+        if conv is not None and before.get("shop_edited"):
+            payload = merge_customer_reply(before, conv.get("reply_ctx") or {"text": text}, conv)
+        else:
+            payload = _copy.deepcopy(before)
+            note = dict(payload.get("customer_reply") or {})
+            note["count"] = int(note.get("count") or 0) + 1
+            note["text"] = str(text or "").strip()[:300]
+            note["at"] = now_iso()
+            payload["customer_reply"] = note
+        payload["rev"] = _rev(before) + 1
+        heard = "\n".join(part for part in (current.get("heard") or "", str(text or "").strip()) if part)
+        row = {**current, "payload": payload, "heard": heard, "status": status_for(payload), "total": _payable(payload)}
+        if deps.store.update_draft(row, expect_payload=before):
+            return
+
+
+def set_details(payload: dict, changes: dict) -> dict:
+    """Customer name and bill discount, edited on the orders screen."""
+    from app.billing import normalize_discount
+
+    payload = _copy.deepcopy(payload)
+    if changes.get("customer_name") is not None:
+        name = " ".join(str(changes["customer_name"]).split())
+        if len(name) > 80:
+            raise DraftError("Customer name is too long")
+        payload["customer"] = {**(payload.get("customer") or {}), "name": name}
+    if changes.get("discount_kind") is not None or changes.get("discount_value") is not None:
+        kind = changes.get("discount_kind")
+        if kind is None:
+            kind = payload.get("discount_kind") or ""
+        value = changes.get("discount_value")
+        if value is None:
+            value = payload.get("discount_value") or "0"
+        if str(kind).strip().lower() in {"", "none"} or str(value).strip() in {"", "0"}:
+            kind, value = "", "0"
+        try:
+            kind, value = normalize_discount(kind, str(value))
+        except ValueError:
+            raise DraftError("Discount must be 0 to 100 percent, or a flat amount of zero or more") from None
+        payload["discount_kind"] = kind
+        payload["discount_value"] = value
+    return payload
+
+
+def is_skip_text(text: str) -> bool:
+    from app.whatsapp.machine import is_skip
+
+    return is_skip(text or "")
+
+
+def _items_in(text: str) -> tuple[list[dict], list[dict]]:
+    """Catalogue lines and open choices a message names, ignoring anything unknown."""
+    from app.whatsapp.machine import new_conversation, _ingest
+
+    if not text.strip():
+        return [], []
+    scratch = new_conversation("", "en")
+    try:
+        _ingest(scratch, text, reset=False)
+    except Exception:
+        log.warning("WhatsApp customer reply could not be read for new items")
+        return [], []
+    unknown = {str(e.get("heard") or "").casefold() for e in scratch.get("effects") or [] if e.get("type") == "unknown"}
+    lines = [
+        _clean_line(line)
+        for line in scratch.get("lines") or []
+        if line.get("item_id") and str(line.get("heard") or "").casefold() not in unknown
+    ]
+    choices = payload_from_conv(scratch)["choices"]
+    return lines, choices

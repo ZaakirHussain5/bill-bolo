@@ -274,6 +274,12 @@ export type WhatsAppOrder = {
   has_pdf?: boolean;
   share_text?: string;
   edited?: boolean;
+  /** Revision of an open order. Sent back with each edit so a stale save is refused. */
+  rev?: number;
+  shop_edited?: boolean;
+  customer_reply?: { count: number; text: string; at: string } | null;
+  discount_kind?: string;
+  discount_value?: string;
 };
 
 export type WhatsAppOrderStatus = "needs_info" | "pending" | "billing" | "billed";

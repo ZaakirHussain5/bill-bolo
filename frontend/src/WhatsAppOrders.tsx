@@ -94,6 +94,7 @@ export function WhatsAppOrders() {
             for (const id of added) known.add(id);
           }
         }
+        for (const order of next.orders) rememberRev(order);
         setData(mergeLocal(next));
         setOnline(true);
         setLastOk(Date.now());
@@ -149,6 +150,7 @@ export function WhatsAppOrders() {
   }
 
   function put(order: WhatsAppOrder) {
+    rememberRev(order);
     local.current.set(order.id, order);
     setData((current) => {
       if (!current) return current;
@@ -185,6 +187,7 @@ export function WhatsAppOrders() {
         setNotice({ text: error instanceof Error ? error.message : String(error), tone: "error" });
         try {
           const fresh = await api.whatsappOrders();
+          for (const order of fresh.orders) rememberRev(order);
           const mine = fresh.orders.find((o) => o.id === id);
           if (mine) put(mine);
         } catch {
@@ -200,7 +203,7 @@ export function WhatsAppOrders() {
   };
 
   async function finishOrder(id: string) {
-    const ok = await mutate(id, () => api.waFinish(id));
+    const ok = await mutate(id, () => api.waFinish(id, revOf(id)));
     if (!ok) return;
     const billed = local.current.get(id);
     if (billed && billed.delivery.status === "failed") setNotice({ text: t.waReplyNotSent, tone: "warn" });
@@ -648,6 +651,8 @@ function PhoneArt() {
 
 const GST_SLABS = ["0", "5", "12", "18"];
 
+const UNITS = ["kg", "g", "l", "ml", "packet", "piece", "dozen"];
+
 function stepFor(unit: string): number {
   if (unit === "kg" || unit === "l") return 0.5;
   if (unit === "g" || unit === "ml") return 50;
@@ -664,6 +669,17 @@ function itemName(lang: string, name: string, nameHi: string): string {
 }
 
 type Mutate = (id: string, call: () => Promise<{ order: WhatsAppOrder }>) => Promise<boolean>;
+
+/** Latest revision seen for each open order, read when a queued edit actually runs. */
+const revs = new Map<string, number>();
+
+function revOf(id: string): number | undefined {
+  return revs.get(id);
+}
+
+function rememberRev(order: WhatsAppOrder) {
+  if (typeof order.rev === "number") revs.set(order.id, order.rev);
+}
 
 function DraftCard({
   order,
@@ -737,6 +753,8 @@ function DraftCard({
         </span>
       </div>
 
+      {order.customer_reply ? <CustomerReplied reply={order.customer_reply} edited={Boolean(order.shop_edited)} /> : null}
+
       {order.question ? <QuestionBubble order={order} /> : null}
 
       {order.heard ? (
@@ -767,6 +785,8 @@ function DraftCard({
       <div className="px-4">
         <AddItem order={order} catalogue={catalogue} lang={lang} mutate={mutate} />
       </div>
+
+      <DetailsRow order={order} mutate={mutate} />
 
       <div className="mt-auto border-t border-ink/5 px-4 pb-4 pt-3">
         <div className="flex items-end justify-between gap-3">
@@ -863,7 +883,7 @@ function ChoiceBlock({ order, choice, lang, mutate }: { order: WhatsAppOrder; ch
   const qty = Number(choice.qty || "1");
   async function pick(itemId: number) {
     setPicked(itemId);
-    const ok = await mutate(order.id, () => api.waChoose(order.id, choice.index, itemId));
+    const ok = await mutate(order.id, () => api.waChoose(order.id, choice.index, itemId, revOf(order.id)));
     if (!ok) setPicked(null);
   }
   return (
@@ -898,7 +918,7 @@ function ChoiceBlock({ order, choice, lang, mutate }: { order: WhatsAppOrder; ch
       <button
         type="button"
         className="mt-2 text-[12.5px] font-medium text-ink-soft underline decoration-ink/20 underline-offset-2"
-        onClick={() => void mutate(order.id, () => api.waDropChoice(order.id, choice.index))}
+        onClick={() => void mutate(order.id, () => api.waDropChoice(order.id, choice.index, revOf(order.id)))}
       >
         {t.waLeaveOff}
       </button>
@@ -924,7 +944,7 @@ function LineRow({ order, line, lang, mutate }: { order: WhatsAppOrder; line: Wh
     }
     const text = trimQty(value);
     setQty(text);
-    if (text !== line.qty) void mutate(order.id, () => api.waEditLine(order.id, line.index, { qty: text }));
+    if (text !== line.qty) void mutate(order.id, () => api.waEditLine(order.id, line.index, { qty: text }, revOf(order.id)));
   }
 
   function sendRate() {
@@ -935,7 +955,7 @@ function LineRow({ order, line, lang, mutate }: { order: WhatsAppOrder; line: Wh
       return;
     }
     if (line.unit_price && Number(line.unit_price) === value) return;
-    void mutate(order.id, () => api.waEditLine(order.id, line.index, { unit_price: String(value) }));
+    void mutate(order.id, () => api.waEditLine(order.id, line.index, { unit_price: String(value) }, revOf(order.id)));
   }
 
   return (
@@ -950,7 +970,7 @@ function LineRow({ order, line, lang, mutate }: { order: WhatsAppOrder; line: Wh
           className="-mr-1 grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-soft transition-colors hover:bg-[#F8E6E3] hover:text-[#8C2F28]"
           aria-label={t.waRemove + " " + name}
           data-testid="wa-line-remove"
-          onClick={() => void mutate(order.id, () => api.waRemoveLine(order.id, line.index))}
+          onClick={() => void mutate(order.id, () => api.waRemoveLine(order.id, line.index, revOf(order.id)))}
         >
           <TrashIcon className="h-4 w-4" />
         </button>
@@ -989,7 +1009,20 @@ function LineRow({ order, line, lang, mutate }: { order: WhatsAppOrder; line: Wh
             +
           </button>
         </div>
-        <span className="text-[12.5px] text-ink-soft">{UNIT[line.unit] ?? line.unit}</span>
+        <select
+          value={line.unit}
+          aria-label={t.waUnit + " " + name}
+          className="h-10 shrink-0 rounded-full border border-ink/10 bg-white px-1.5 text-[12.5px] font-medium text-ink-soft outline-none"
+          data-testid="wa-unit"
+          onChange={(event) => void mutate(order.id, () => api.waEditLine(order.id, line.index, { unit: event.target.value }, revOf(order.id)))}
+        >
+          {UNITS.includes(line.unit) ? null : <option value={line.unit}>{line.unit}</option>}
+          {UNITS.map((unit) => (
+            <option key={unit} value={unit}>
+              {UNIT[unit] ?? unit}
+            </option>
+          ))}
+        </select>
         <label
           className={
             "ml-auto flex h-10 min-w-0 items-center gap-1 rounded-full border bg-white pl-3 pr-1 " +
@@ -1016,7 +1049,7 @@ function LineRow({ order, line, lang, mutate }: { order: WhatsAppOrder; line: Wh
             aria-label={t.waGst + " " + name}
             className="h-8 shrink-0 rounded-full bg-cream px-1.5 text-[12px] font-semibold text-ink-soft outline-none"
             data-testid="wa-gst"
-            onChange={(event) => void mutate(order.id, () => api.waEditLine(order.id, line.index, { gst_rate: event.target.value }))}
+            onChange={(event) => void mutate(order.id, () => api.waEditLine(order.id, line.index, { gst_rate: event.target.value }, revOf(order.id)))}
           >
             {GST_SLABS.map((slab) => (
               <option key={slab} value={slab}>
@@ -1095,7 +1128,7 @@ function AddItem({ order, catalogue, lang, mutate }: { order: WhatsAppOrder; cat
               onClick={() => {
                 setOpen(false);
                 setQuery("");
-                void mutate(order.id, () => api.waAddLine(order.id, item.id));
+                void mutate(order.id, () => api.waAddLine(order.id, item.id, undefined, revOf(order.id)));
               }}
             >
               <span className="min-w-0 truncate text-[14px] font-medium">{itemName(lang, item.name, item.name_hi)}</span>
@@ -1151,6 +1184,125 @@ function BillActions({ order }: { order: WhatsAppOrder }) {
           {t.waShare}
         </button>
       ) : null}
+    </div>
+  );
+}
+
+function CustomerReplied({ reply, edited }: { reply: { count: number; text: string; at: string }; edited: boolean }) {
+  const { t } = useLang();
+  return (
+    <div className="mx-4 mt-3 flex items-start gap-2 rounded-2xl bg-[#EBF0FA] px-3 py-2" data-testid="wa-customer-replied">
+      <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#2C4482]/10 text-[#2C4482]" aria-hidden>
+        <ChatIcon className="h-3 w-3" />
+      </span>
+      <div className="min-w-0">
+        <p className="text-[12.5px] font-semibold text-[#2C4482]">
+          {t.waCustomerReplied}
+          {reply.count > 1 ? <span className="font-medium"> · {reply.count}</span> : null}
+        </p>
+        {reply.text ? <p className="mt-0.5 line-clamp-2 text-[13px] italic text-ink">“{reply.text}”</p> : null}
+        {edited ? <p className="mt-0.5 text-[12px] text-ink-soft">{t.waEditsKept}</p> : null}
+      </div>
+    </div>
+  );
+}
+
+function DetailsRow({ order, mutate }: { order: WhatsAppOrder; mutate: Mutate }) {
+  const { t } = useLang();
+  const savedName = order.customer_name ?? "";
+  const savedKind = order.discount_kind || "";
+  const savedValue = savedKind ? String(Number(order.discount_value || "0")) : "";
+  const [name, setName] = useState(savedName);
+  const [kind, setKind] = useState(savedKind || "percent");
+  const [value, setValue] = useState(savedValue);
+  useEffect(() => setName(savedName), [savedName]);
+  useEffect(() => {
+    if (savedKind) setKind(savedKind);
+    setValue(savedValue);
+  }, [savedKind, savedValue]);
+  const discount = order.totals?.discount;
+
+  function sendName() {
+    const next = name.trim();
+    if (next === savedName) return;
+    void mutate(order.id, () => api.waDetails(order.id, { customer_name: next }, revOf(order.id)));
+  }
+
+  function sendDiscount(nextKind = kind, nextValue = value) {
+    const clean = nextValue.trim();
+    if (!clean || Number(clean) === 0) {
+      if (!savedKind) return;
+      void mutate(order.id, () => api.waDetails(order.id, { discount_kind: "", discount_value: "0" }, revOf(order.id)));
+      return;
+    }
+    const amount = Number(clean);
+    if (!Number.isFinite(amount) || amount < 0 || (nextKind === "percent" && amount > 100)) {
+      setValue(savedValue);
+      return;
+    }
+    if (nextKind === savedKind && amount === Number(savedValue || "0")) return;
+    void mutate(order.id, () => api.waDetails(order.id, { discount_kind: nextKind, discount_value: String(amount) }, revOf(order.id)));
+  }
+
+  return (
+    <div className="mx-4 mt-3 grid gap-2 rounded-2xl border border-ink/5 bg-white px-3 py-2.5 sm:grid-cols-2" data-testid="wa-details">
+      <label className="flex min-w-0 items-center gap-2">
+        <span className="w-[68px] shrink-0 text-[12px] font-semibold uppercase tracking-[0.08em] text-ink-soft">{t.waCustomer}</span>
+        <input
+          value={name}
+          placeholder={t.waCustomerPlaceholder}
+          aria-label={t.waCustomer}
+          maxLength={80}
+          className="h-10 min-w-0 flex-1 rounded-full bg-cream px-3 text-[14px] outline-none placeholder:text-ink-soft/70"
+          data-testid="wa-customer"
+          onChange={(event) => setName(event.target.value)}
+          onBlur={sendName}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+          }}
+        />
+      </label>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="w-[68px] shrink-0 text-[12px] font-semibold uppercase tracking-[0.08em] text-ink-soft">{t.waDiscount}</span>
+        <div className="flex h-10 min-w-0 flex-1 items-center rounded-full bg-cream pl-3 pr-1">
+          <input
+            value={value}
+            inputMode="decimal"
+            placeholder="0"
+            aria-label={t.waDiscount}
+            className="tabular w-full min-w-0 bg-transparent text-[14px] font-semibold outline-none"
+            data-testid="wa-discount"
+            onChange={(event) => setValue(event.target.value.replace(/[^0-9.]/g, ""))}
+            onBlur={() => sendDiscount()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+            }}
+          />
+          <div className="flex shrink-0 rounded-full bg-white p-0.5" role="group" aria-label={t.waDiscount}>
+            {(["percent", "flat"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={kind === option}
+                className={
+                  "h-8 min-w-[34px] rounded-full px-2 text-[12.5px] font-semibold transition-colors " +
+                  (kind === option ? "bg-ink text-cream" : "text-ink-soft")
+                }
+                data-testid={"wa-discount-" + option}
+                onClick={() => {
+                  setKind(option);
+                  sendDiscount(option, value);
+                }}
+              >
+                {option === "percent" ? "%" : "₹"}
+              </button>
+            ))}
+          </div>
+        </div>
+        {discount && Number(discount) > 0 ? (
+          <span className="tabular shrink-0 text-[12px] font-medium text-[#128C4B]">−{rupee(discount, true)}</span>
+        ) : null}
+      </div>
     </div>
   );
 }

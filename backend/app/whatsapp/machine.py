@@ -56,6 +56,8 @@ class Outcome:
     order: dict | None = None
     # Everything needed to rebuild this bill's PDF later. Kept apart from order.
     bill: dict | None = None
+    # The chat would have billed, but the shop is finishing this order on screen.
+    held: bool = False
 
 
 def new_conversation(phone: str, lang: str) -> dict:
@@ -229,7 +231,7 @@ def _after_side(conv: dict, lang: str, note: str) -> Outcome:
         conv["phase"] = "asking"
         conv["pending"] = {
             "kind": "no_item",
-            "question": copy.with_hint(t("ask_items"), lang),
+            "question": copy.with_hint(copy.ask("ask_items", lang), lang),
             "context": {"kind": "no_item"},
         }
         return Outcome([Outgoing("text", f"{note}\n{conv['pending']['question']}")])
@@ -371,7 +373,7 @@ def _first_issue(conv: dict, lang: str) -> dict | None:
         if effect.get("type") == "clarify":
             return {
                 "kind": effect.get("kind") or "no_item",
-                "question": copy.with_hint(effect.get("question") or t("ask_items"), lang),
+                "question": copy.with_hint(copy.clarify_question(effect, lang), lang),
                 "context": effect.get("context") or {"kind": effect.get("kind")},
             }
         if effect.get("type") == "ambiguous":
@@ -409,6 +411,11 @@ def _load_layout() -> dict:
 def _finish(conv: dict, lang: str, next_number) -> Outcome:
     priced = [line for line in conv["lines"] if line.get("unit_price")]
     unpriced = [line["name"] for line in conv["lines"] if not line.get("unit_price")]
+    if conv.get("hold_bill"):
+        # Leave the order as it stands; the shop bills it from the orders screen.
+        if not any(line.get("unit_price") for line in conv["lines"]):
+            return Outcome([Outgoing("text", copy.could_not(lang))], held=True)
+        return Outcome([], held=True)
     created = conv.get("created_at") or now_iso()
     customer = dict(_blank_customer(conv))
     discount_kind = conv.get("discount_kind") or ""
