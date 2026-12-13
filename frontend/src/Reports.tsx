@@ -552,6 +552,10 @@ export function Reports() {
 
   return (
     <div ref={pageRef} className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto px-4 pb-28 md:px-6" data-testid="reports-page">
+      {/* The Ask panel sits beside the whole report column, header included, so opening it
+          narrows the column and the date range pills move over instead of being covered. */}
+      <div className="flex items-start" data-testid="reports-columns">
+      <div className="min-w-0 flex-1">
       <div className="sticky top-0 z-30 -mx-4 flex flex-wrap items-center gap-2 bg-[#f4efe6]/95 px-4 pb-2 pt-1 backdrop-blur md:static md:mx-0 md:bg-transparent md:px-0 md:pb-0 md:backdrop-blur-none">
         {report?.sample ? (
           <span className="inline-flex h-7 items-center rounded-full bg-[#FFF4E2] px-2.5 text-[11px] font-bold uppercase tracking-wide text-[#8A5A12]" data-testid="sample-badge">
@@ -613,8 +617,8 @@ export function Reports() {
         </button>
       </div>
 
-      <div className="mt-3 flex shrink-0 grow items-start gap-3">
-        <div className="min-w-0 flex-1" data-testid={`panel-${tab}`}>
+      <div className="mt-3">
+        <div className="min-w-0" data-testid={`panel-${tab}`}>
           {pinned ? (
             <AnswerCard
               answer={pinned.answer!}
@@ -651,6 +655,8 @@ export function Reports() {
             </article>
           )}
         </div>
+      </div>
+      </div>
 
         <aside
           ref={panelRef}
@@ -658,9 +664,9 @@ export function Reports() {
           data-testid="ask-panel"
           aria-labelledby="ask-title"
           aria-hidden={!askOpen}
-          className={`motion-reduce:transition-none max-md:fixed max-md:inset-x-3 ${docked ? "" : "max-md:bottom-[84px]"} max-md:top-auto max-md:z-40 max-md:max-h-[46dvh] ${docked ? "max-md:bottom-[calc(70px+env(safe-area-inset-bottom))] max-md:flex max-md:flex-col max-md:overflow-hidden max-md:pb-[26px]" : "max-md:overflow-y-auto"} max-md:rounded-[28px] max-md:bg-[#f4efe6] max-md:p-3 max-md:shadow-paper max-md:transition-transform max-md:duration-300 max-md:ease-out ${docked ? "md:fixed md:bottom-[72px] md:right-[max(1.5rem,calc((100vw-1180px)/2+1.5rem))] md:top-[86px] md:z-30 md:flex md:flex-col md:overflow-hidden md:bg-[#f4efe6] md:pb-[26px]" : "md:sticky md:top-3 md:max-h-[calc(100dvh-8.5rem)] md:overflow-y-auto"} md:shrink-0 md:overflow-x-hidden md:transition-[width] md:duration-300 md:ease-out ${askOpen ? "max-md:translate-y-0 md:w-[400px]" : "pointer-events-none max-md:translate-y-[120%] md:w-0"}`}
+          className={`motion-reduce:transition-none max-md:fixed max-md:inset-x-3 ${docked ? "" : "max-md:bottom-[84px]"} max-md:top-auto max-md:z-40 max-md:max-h-[46dvh] ${docked ? "max-md:bottom-[calc(70px+env(safe-area-inset-bottom))] max-md:flex max-md:flex-col max-md:overflow-hidden max-md:pb-[26px]" : "max-md:overflow-y-auto"} max-md:rounded-[28px] max-md:bg-[#f4efe6] max-md:p-3 max-md:shadow-paper max-md:transition-transform max-md:duration-300 max-md:ease-out ${docked ? "md:fixed md:bottom-[72px] md:right-[max(1.5rem,calc((100vw-1180px)/2+1.5rem))] md:top-[86px] md:z-30 md:flex md:flex-col md:overflow-hidden md:bg-[#f4efe6] md:pb-[26px]" : "md:sticky md:top-3 md:max-h-[calc(100dvh-8.5rem)] md:overflow-y-auto"} md:shrink-0 md:overflow-x-hidden md:transition-[width] md:duration-300 md:ease-out ${askOpen ? "max-md:translate-y-0 md:w-[352px] md:pl-3 lg:w-[412px]" : "pointer-events-none max-md:translate-y-[120%] md:w-0"}`}
         >
-          <div className={`flex min-w-0 flex-col gap-3 md:w-[400px] md:pr-1 ${docked ? "min-h-0 flex-1 md:pl-3" : ""}`}>
+          <div className={`flex min-w-0 flex-col gap-3 md:w-full md:pr-1 ${docked ? "min-h-0 flex-1 md:pl-3" : ""}`}>
             <div className={`flex items-start justify-between gap-2 ${docked ? "shrink-0" : ""}`} data-ask-head>
               <div>
                 <h2 id="ask-title" className="text-[22px] font-semibold tracking-tight">{t.askTitle}</h2>
@@ -672,9 +678,13 @@ export function Reports() {
                 aria-expanded={askOpen}
                 aria-controls="ask-panel"
                 onClick={() => setOpen(false)}
-                className="h-11 shrink-0 rounded-full px-3 text-[14px] font-semibold text-ink-soft"
+                aria-label={t.collapse}
+                title={t.collapse}
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-ink-soft transition-colors hover:bg-white hover:text-ink"
               >
-                {t.collapse}
+                <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+                  <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
+                </svg>
               </button>
             </div>
             <div
@@ -734,7 +744,7 @@ export function Reports() {
             </form>
           </div>
         </aside>
-        {docked && askOpen ? <div aria-hidden className="hidden md:block md:w-[400px] md:shrink-0" data-testid="ask-dock-space" /> : null}
+        {docked && askOpen ? <div aria-hidden className="hidden md:block md:w-[352px] md:shrink-0 lg:w-[412px]" data-testid="ask-dock-space" /> : null}
       </div>
       <div ref={spacerRef} aria-hidden className="shrink-0" data-testid="reports-spacer" />
     </div>
