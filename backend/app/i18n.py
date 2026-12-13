@@ -57,6 +57,9 @@ MESSAGES: dict[str, dict[str, str]] = {
     "which": {"en": "Which one?", "hinglish": "Kaunsa wala?", "hi": "कौन सा वाला?"},
     "updated": {"en": "{name} set to {qty}", "hinglish": "{name} {qty} kar diya", "hi": "{name} {qty} कर दिया"},
     "updated_n": {"en": "Updated {n} items", "hinglish": "{n} cheezein badal di", "hi": "{n} चीज़ें बदल दीं"},
+    "gst_set_exclusive": {"en": "GST added on top", "hinglish": "GST upar se lagega", "hi": "GST ऊपर से लगेगा"},
+    "gst_set_inclusive": {"en": "Prices include GST", "hinglish": "GST daam mein shaamil", "hi": "GST दाम में शामिल"},
+    "gst_set_split": {"en": "GST split updated", "hinglish": "GST split badal diya", "hi": "GST बंटवारा बदल दिया"},
     "removed": {"en": "Removed {name}", "hinglish": "{name} hata diya", "hi": "{name} हटा दिया"},
     "unknown": {
         "en": "{name} is not in the catalogue",

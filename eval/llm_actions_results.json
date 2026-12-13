@@ -1,0 +1,11 @@
+{
+  "gpt-4.1-mini": {
+    "passed": 42,
+    "total": 42,
+    "p50_ms": 835.0,
+    "p95_ms": 1417,
+    "over_2500ms": 0,
+    "fallbacks": 0,
+    "fails": []
+  }
+}

@@ -1,8 +1,8 @@
 # Voice parsing: rates, fractions, "tel", mixed add/remove, long rants
 
 What the parser and the bill do with the phrases below, and the calls made where the phrasing is ambiguous.
-Everything here works on the rules parser. The model path (LLM_PROVIDER=openai) has the same fields in its
-schema and prompt, so both paths end in the same bill.
+Everything here works on the rules parser, which is what runs when LLM_PROVIDER is unset. With LLM_PROVIDER=openai
+the LLM-first action parser (section 7) answers first and these rules are its fallback.
 
 ## 1. A rate said aloud
 
@@ -97,3 +97,30 @@ Calls:
   phrases), so the model is never asked and cannot turn it into an item. The model prompt also knows the phrases, and any name the
   model returns that starts with a command word is cleaned and switched to update. Production runs with LLM_PROVIDER unset, which is the rules parser.
 
+
+## 7. LLM-first action parser (LLM_PROVIDER=openai)
+
+Code: backend/app/llm_actions.py. One chat-completions call per utterance with a strict JSON schema
+(structured outputs). The model gets the prompt, the catalogue (all of it up to 40 items, otherwise the best fuzzy
+matches plus the items on the bill), the open bill lines (line_id, name, qty, unit, rate), the detected language and
+the utterance. It returns an ordered list of actions:
+
+add, set_qty, change_qty_by, remove, swap, set_rate, set_discount, set_gst, set_customer, query, share, clear_bill,
+clarify, unknown_item.
+
+Each action is checked before anything changes:
+- line_id must be on the bill and item_id in the catalogue; an unknown id is dropped, never guessed.
+- A rate, amount or discount must be a number that was actually said; otherwise it is dropped (the catalogue rate stays).
+- An unknown item's name must be words that were said. Command words ("quantity of", "set", ...) are cut from names.
+- Everything is then applied through apply_parsed, so the quantity caps and "are you sure" questions, the big-discount
+  question, rate sanity and the long-input summary all apply to model output exactly as to the rules.
+- clarify with catalogue names shows the usual pick-one choices; a free question is asked and its answer goes back to the
+  model with the question attached. Answers to the app's own questions (how many, yes/no) stay on the rules.
+
+Fallback: a timeout (LLM_TIMEOUT_S, default 2.5 s), an HTTP error, invalid JSON or any error while applying makes the
+request roll back and the rules parser answer instead. The reply's "parser" field says which ran (llm-actions or
+rules), and the server log has one line per utterance with the model, the milliseconds and the actions.
+
+Model: gpt-4.1-mini (LLM_MODEL overrides it). Non-reasoning, temperature 0. Measured with eval/llm_actions_eval.py:
+42/42 on the tuning set (p50 835 ms, p95 1417 ms) and 21/21 on a held-out set written after tuning (p50 857 ms,
+p95 1292 ms). gpt-4o-mini scored 38/42 with similar latency; gpt-4.1-nano is not available to the key.
