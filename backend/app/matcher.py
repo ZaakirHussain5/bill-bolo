@@ -59,11 +59,77 @@ def _fuzzy_score(query: str, query_compact: str, alias: str) -> float:
     )
 
 
+# A bare category word is not a product. "tel" or "oil" fits every oil on the shelf, so it asks
+# which one instead of quietly picking whichever oil lists "tel" as an alias.
+GENERIC_TERMS: dict[str, frozenset[str]] = {
+    term: frozenset({"tel", "oil"})
+    for term in (
+        "tel", "oil", "cooking oil", "edible oil", "refined oil", "refined tel", "khane ka tel",
+        "khana pakane ka tel", "cooking tel", "ped ka tel",
+    )
+}
+
+
+def generic_candidates(query: str, items: list[Item]) -> list[Item]:
+    """Every item of the category a bare word names ("tel" -> all oils). Empty when the word is specific."""
+    words = GENERIC_TERMS.get(query)
+    if not words:
+        return []
+    found: list[Item] = []
+    for item in items:
+        for alias in alias_list(item):
+            if words & set(normalize(alias).split()):
+                found.append(item)
+                break
+    return sorted(_unique(found), key=lambda item: item.name)
+
+
+def exact_hits(query: str, items: list[Item]) -> list[Item]:
+    """Items with an alias that is exactly this phrase. No fuzzy matching."""
+    nq = normalize(query)
+    cq = nq.replace(" ", "")
+    if not nq:
+        return []
+    generic = generic_candidates(nq, items)
+    if len(generic) > 1:
+        return generic
+    hits: list[Item] = []
+    for item in items:
+        for alias in alias_list(item):
+            na = normalize(alias)
+            if na and (na == nq or na.replace(" ", "") == cq):
+                hits.append(item)
+                break
+    return _unique(hits)
+
+
+def salvage_phrase(text: str, items: list[Item]) -> str | None:
+    """The product inside a rambling chunk: "mehmaan aaye hain isliye atta" -> "atta".
+
+    Looks for the longest run of up to three words that is exactly a catalogue alias.
+    A single product beats a name that fits several ("lux" over "sabun")."""
+    words = normalize(text).split()
+    best: tuple[int, int, int, str] | None = None
+    for size in (3, 2, 1):
+        for start in range(0, len(words) - size + 1):
+            phrase = " ".join(words[start : start + size])
+            hits = exact_hits(phrase, items)
+            if not hits:
+                continue
+            rank = (1 if len(hits) == 1 else 0, size, start)
+            if best is None or rank > best[:3]:
+                best = (*rank, phrase)
+    return best[3] if best else None
+
+
 def match_item(query: str, items: list[Item]) -> Match:
     nq = normalize(query)
     cq = nq.replace(" ", "")
     if not nq:
         return Match(status="unknown")
+    generic = generic_candidates(nq, items)
+    if len(generic) > 1:
+        return Match(status="ambiguous", candidates=generic[:6], score=100.0)
 
     exact: list[Item] = []
     for item in items:

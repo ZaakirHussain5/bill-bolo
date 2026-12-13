@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.config import llm_model, llm_provider
 from app.models import Item
-from app.parser import canonical_unit, parse as rule_parse, split_discount
+from app.parser import LONG_INPUT_CHARS, _short_heard, canonical_unit, parse as rule_parse, split_discount
 
 log = logging.getLogger("billbolo.llm")
 # The model call is plain HTTP, so it can run while the request loads the bill from the database.
@@ -36,12 +36,17 @@ SCHEMA = {
                     "name": {"type": "string"},
                     "qty": {"type": ["number", "null"]},
                     "unit": {"type": ["string", "null"]},
+                    "rate": {"type": ["number", "null"]},
+                    "rate_unit": {"type": ["string", "null"]},
+                    "amount": {"type": ["number", "null"]},
+                    "amount_kind": {"type": ["string", "null"], "enum": ["ka", "total", None]},
                 },
-                "required": ["name", "qty", "unit"],
+                "required": ["name", "qty", "unit", "rate", "rate_unit", "amount", "amount_kind"],
             },
         },
+        "remove": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["action", "items"],
+    "required": ["action", "items", "remove"],
 }
 
 
@@ -78,10 +83,26 @@ def _coerce(data: dict, heard: str) -> dict:
         qty_raw = raw.get("qty")
         qty = Decimal(str(qty_raw)) if qty_raw is not None else Decimal(1)
         unit = canonical_unit(raw.get("unit")) if raw.get("unit") else None
-        items.append({"name": name, "qty": qty, "unit": unit, "heard": heard})
+        entry = {"name": name, "qty": qty, "unit": unit, "heard": _short_heard(heard)}
+        rate_raw, amount_raw = raw.get("rate"), raw.get("amount")
+        if rate_raw is not None and Decimal(str(rate_raw)) > 0:
+            entry["rate"] = Decimal(str(rate_raw))
+            entry["rate_unit"] = canonical_unit(raw.get("rate_unit")) if raw.get("rate_unit") else None
+        elif amount_raw is not None and Decimal(str(amount_raw)) > 0 and raw.get("amount_kind") in {"ka", "total"}:
+            entry["amount"] = Decimal(str(amount_raw))
+            entry["amount_kind"] = raw["amount_kind"]
+        if qty_raw is None and ("rate" in entry or "amount" in entry):
+            entry["qty_given"] = False  # "doodh 30 rupaye": no quantity was said
+        items.append(entry)
     if action in {"query", "share", "clear"}:
         items = []
-    return {"action": action, "items": items}
+    out = {"action": action, "items": items}
+    removed = [str(name).strip() for name in data.get("remove") or [] if str(name).strip()]
+    if removed and action == "add" and items:
+        out["remove"] = removed[:10]
+    if len(heard) > LONG_INPUT_CHARS and action in {"add", "update", "remove"}:
+        out["long_input"] = True
+    return out
 
 
 def llm_parse(text: str, db: Session, provider: str) -> dict:
@@ -96,10 +117,19 @@ def _llm_request(text: str, catalogue_hint: str, provider: str) -> dict:
         "Do not calculate prices, GST, or totals. "
         "action is add, update, remove, query, share, or clear. "
         "update fixes a quantity already on the bill (nahi, do doodh -> doodh qty 2). "
-        "remove drops an item (atta hatao). query is the total (kitna hua). "
+        "remove drops an item (atta hatao). If one sentence adds and removes "
+        "(2 maggi daalo, atta hatao), action is add and remove lists the names to drop; otherwise remove is []. "
+        "query is the total (kitna hua). "
         "share sends the bill (bill bhejo). clear starts a new bill (naya bill). "
         "qty is a number: ek=1, do=2, teen=3, char=4, paanch=5, aadha=0.5, dedh=1.5, "
-        "dhai=2.5, sawa=1.25, paune do=1.75, saade teen=3.5. "
+        "dhai=2.5, sawa=1.25, paune do=1.75, saade teen=3.5, paune kilo=0.75 kilo, "
+        "pav kilo=0.25 kilo (qty 0.25, unit kilo), pav litre=0.25 litre. "
+        "If a price is said aloud, never calculate with it, only copy it. "
+        "rate is a per-unit price (doodh 30 rupaye, milk at 30, soap 40 wala, 2 kilo atta 45 rupaye kilo: rate 45, rate_unit kilo). "
+        "amount is a rupee figure said without per-unit wording: amount_kind ka for '100 ka atta' or 'maggi 14 ka', "
+        "amount_kind total for '2 milk for 60 rupees' or '100 rupees worth of atta'. "
+        "Use rate or amount, never both. qty is null when no quantity was said. Otherwise rate and amount are null. "
+        "A bare oil word (tel, oil) is the name as spoken; never pick a brand. "
         "For a dozen, qty is the number of dozens and unit is darjan. "
         "unit is kilo, gram, litre, packet, piece, darjan, or null. "
         "name is only the product words. "
