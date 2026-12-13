@@ -554,7 +554,7 @@ const hinglish: Strings = {
   waShare: "Share",
   waEditedHere: "Yahan poora kiya",
   waReplyNotSent: "Bill save ho gaya. WhatsApp jawab nahi gaya.",
-  waCancel: "Raho do",
+  waCancel: "Rehne do",
   waUnit: "Unit",
   waCustomerReplied: "Customer ne reply kiya",
   waEditsKept: "Aapke changes waise hi hain. Unhone jo naya maanga, woh jod diya.",
