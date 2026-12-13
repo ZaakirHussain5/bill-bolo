@@ -25,7 +25,9 @@ from sqlalchemy.pool import StaticPool
 from app.billing import _totals, acting_user_id
 from app.config import data_chat_model, env
 from app.gst import D
+import contextvars
 from app.i18n import current_lang
+from app.langdetect import detect_lang
 from app.models import Bill, Item
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -413,11 +415,55 @@ def report_payload(db: Session, preset: str) -> dict:
     return _payload(frame, span, preset if preset in {"today", "week", "last_month"} else "last_month")
 
 
+# Language chosen for the answer being built, so every reply (fast, model, refused) reports it.
+_ANSWER_LANG: contextvars.ContextVar[str] = contextvars.ContextVar("reports_answer_lang", default="en")
+
+
+
+# Hinglish question words the billing detector does not list ("kis din sabse zyada bikri hui").
+_REPORT_HINGLISH = {
+    "kis", "kisse", "din", "sabse", "zyada", "jyada", "zada", "jada", "zyaada", "bikri", "bika", "bike", "bikne", "biki",
+    "pichle", "pichhle", "pichla", "pichhla", "mahine", "mahina", "maheene", "hafte", "hafta", "hapte", "konsa", "konsi",
+    "kaunse", "kam", "kharida", "kharide", "mujhe", "batao", "bataiye", "dikhao", "dikhaiye", "kamaya", "kamai", "kamayi",
+    "hua", "hui", "huye", "hue", "wala", "wale", "wali", "gaya", "gaye", "aaj", "kal", "kitna", "kitne", "kitni",
+    "grahak", "mahiney", "becha", "beche", "bikta", "bikti", "zyaada", "zyada",
+}
+_REPORT_ENGLISH = {
+    "sales", "sale", "sold", "sell", "revenue", "gst", "tax", "week", "month", "months", "day", "days", "today",
+    "yesterday", "best", "top", "most", "least", "repeat", "average", "show", "report", "compare", "low", "stock",
+    "hour", "busiest", "customers", "bills", "income", "profit", "earned", "collected", "did", "was", "were", "is", "me", "my",
+}
+_LATIN_WORD = re.compile(r"[A-Za-z]+")
+
+
+def question_lang(question: str, fallback: str | None = None) -> str:
+    """Language of a Reports question: en, hinglish or hi.
+
+    Uses the shared detector first. When that finds no language of its own (it would return the
+    fallback), Reports Hinglish words decide; only a question with no language at all
+    (a bare number, a product name) uses the selected language."""
+    fallback = fallback or current_lang()
+    seen = {detect_lang(question, probe) for probe in ("en", "hi", "hinglish")}
+    if len(seen) == 1:
+        found = seen.pop()
+        if found == "en" and any(word in _REPORT_HINGLISH for word in _LATIN_WORD.findall(question.lower())):
+            return "hinglish"
+        return found
+    words = _LATIN_WORD.findall(question.lower())
+    if any(word in _REPORT_HINGLISH for word in words):
+        return "hinglish"
+    if any(word in _REPORT_ENGLISH for word in words):
+        return "en"
+    return fallback
+
+
 def ask(db: Session, question: str, preset: str = "last_month") -> dict:
     question = " ".join((question or "").split())[:500]
     user_id = acting_user_id(db)
     frame = build_frame(db, user_id)
-    lang = current_lang()
+    # The answer follows the language of the question (English, Hinglish or Hindi), not the dropdown.
+    lang = question_lang(question, fallback=current_lang())
+    _ANSWER_LANG.set(lang)
     today = today_ist()
     span = range_from_question(question, today) or range_from_preset(preset, today)
     intent = match_intent(question, frame.items)
@@ -2405,6 +2451,7 @@ def _ok(frame, span, path, speech, headline, table, chart, sql, row_count, steps
         "path": path,
         "range": {"from": span[0].isoformat(), "to": span[1].isoformat(), "label": _span_label(span)},
         "speech": speech,
+        "speech_lang": _ANSWER_LANG.get(),
         "headline": headline,
         "table": table,
         "chart": chart,
@@ -2420,6 +2467,7 @@ def _ok(frame, span, path, speech, headline, table, chart, sql, row_count, steps
 
 def _refused(frame, span, code: str, speech: str, sql: str, steps: list[dict]) -> dict:
     return {
+        "speech_lang": _ANSWER_LANG.get(),
         "sample": frame.sample,
         "path": "refused",
         "range": {"from": span[0].isoformat(), "to": span[1].isoformat(), "label": _span_label(span)},

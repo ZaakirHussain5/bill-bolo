@@ -227,6 +227,8 @@ export type AskAnswer = {
   path: "fast" | "sql" | "refused";
   range: { from: string; to: string; label: string };
   speech: string;
+  /** Language of the question, which the answer and its spoken reply follow. */
+  speech_lang?: "en" | "hinglish" | "hi";
   headline: string;
   table: { columns: string[]; rows: string[][] };
   chart: { kind: "bar"; points: { label: string; value: number; display: string }[] } | null;
