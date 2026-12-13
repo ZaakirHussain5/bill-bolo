@@ -502,6 +502,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
 
       <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] md:items-stretch md:gap-4 md:overflow-hidden">
         <BillingCatalogue items={catalogue} flashId={flashItem} onAdd={(item, qty) => void addCatalogueItem(item, qty)} onDragChange={setDragOver} />
+        <div className="flex min-w-0 max-w-full flex-col gap-3 md:min-h-0 md:overflow-hidden">
         <BillCard
           bill={shown}
           offline={!draft.online}
@@ -514,9 +515,6 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           onLineDiscount={lineDiscount}
           onAdjust={saveAdjust}
           onNewBill={onNewBill}
-          onShare={onShare}
-          onWhatsApp={() => shareWhatsApp(shown)}
-          onSave={() => showToast({ id: Date.now(), text: draft.online ? t.savedBill : t.savedOnDevice })}
           onBill={onBill}
           onError={onError}
           typing={typing}
@@ -526,6 +524,13 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           onToggleTyping={() => setTyping((open) => !open)}
           onSubmit={() => void submit(text)}
         />
+        <BillActions
+          bill={shown}
+          onSave={() => showToast({ id: Date.now(), text: draft.online ? t.savedBill : t.savedOnDevice })}
+          onWhatsApp={() => shareWhatsApp(shown)}
+          onShare={onShare}
+        />
+        </div>
       </div>
 
       {toast ? (
@@ -558,9 +563,6 @@ function BillCard({
   onLineDiscount,
   onAdjust,
   onNewBill,
-  onShare,
-  onWhatsApp,
-  onSave,
   onBill,
   onError,
   typing,
@@ -581,9 +583,6 @@ function BillCard({
   onLineDiscount: (id: number, kind: string, value: string) => void;
   onAdjust: (patch: Parameters<typeof api.setAdjustments>[0]) => Promise<void>;
   onNewBill: () => void;
-  onShare: (bill: Bill) => void;
-  onWhatsApp: () => void;
-  onSave: () => void;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
   typing: boolean;
@@ -600,7 +599,7 @@ function BillCard({
   const extra = Math.round(preview.extras.reduce((sum, spot) => sum + spot.qty * Number(spot.price), 0));
   const payable = bill.payable_rupees + extra;
   return (
-    <section className={`min-w-0 max-w-full rounded-[28px] bg-white p-4 shadow-paper md:min-h-0 md:overflow-y-auto md:p-5 ${dragOver ? "ring-2 ring-marigold" : ""}`} data-drop="bill">
+    <section className={`min-w-0 max-w-full rounded-[28px] bg-white p-4 shadow-paper md:min-h-0 md:flex-1 md:overflow-y-auto md:p-5 ${dragOver ? "ring-2 ring-marigold" : ""}`} data-drop="bill">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-[11px] font-semibold tracking-[0.16em] text-ink-soft">{t.total}</p>
@@ -714,36 +713,6 @@ function BillCard({
         </p>
       ) : null}
 
-      <div className="mt-4 flex gap-2" data-testid="bill-actions">
-        <button type="button" onClick={onSave} className="h-12 flex-1 rounded-2xl bg-ink text-[15px] font-semibold text-white" data-testid="save-bill">
-          {t.saveBill}
-        </button>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          disabled={blocked || count === 0}
-          className="hidden h-12 rounded-2xl border border-ink/15 px-6 text-[15px] font-semibold disabled:opacity-40 md:inline-flex md:items-center"
-          data-testid="print-bill"
-        >
-          {t.print}
-        </button>
-      </div>
-      <div className="mt-2 flex gap-2">
-        <button type="button" disabled={blocked || count === 0} onClick={onWhatsApp} className="h-10 flex-1 rounded-full text-[14px] font-semibold text-[#0E6B4E] disabled:opacity-40">
-          WhatsApp
-        </button>
-        <button type="button" disabled={blocked || count === 0} onClick={() => onShare(bill)} className="h-10 flex-1 rounded-full text-[14px] font-semibold text-ink-soft disabled:opacity-40">
-          {t.upiQr}
-        </button>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          disabled={blocked || count === 0}
-          className="h-10 flex-1 rounded-full text-[14px] font-semibold text-ink-soft disabled:opacity-40 md:hidden"
-        >
-          {t.print}
-        </button>
-      </div>
       <button type="button" onClick={onToggleTyping} className="mt-2 text-[13px] font-medium text-ink-soft underline decoration-ink/20 underline-offset-4" data-testid="type-toggle">
         {typing ? t.hideTyping : t.typeInstead}
       </button>
@@ -769,6 +738,79 @@ function BillCard({
           </button>
         </form>
       ) : null}
+    </section>
+  );
+}
+
+function BillActions({
+  bill,
+  onSave,
+  onWhatsApp,
+  onShare,
+}: {
+  bill: Bill;
+  onSave: () => void;
+  onWhatsApp: () => void;
+  onShare: (bill: Bill) => void;
+}) {
+  const { t } = useLang();
+  const count = bill.lines.length;
+  const blocked = bill.missing_rates > 0;
+  const off = blocked || count === 0;
+  const secondary =
+    "flex h-12 items-center justify-center gap-1.5 rounded-2xl border border-ink/10 bg-[#F6F1E8] px-3 text-[14px] font-semibold text-ink transition hover:bg-[#EFE7D8] disabled:opacity-40 disabled:hover:bg-[#F6F1E8]";
+  return (
+    <section
+      className="min-w-0 max-w-full shrink-0 rounded-[28px] bg-white p-3 shadow-paper md:p-4"
+      data-testid="bill-actions"
+      aria-label={t.saveBill}
+    >
+      <div className="grid grid-cols-3 gap-2 md:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))]">
+        <button
+          type="button"
+          onClick={onSave}
+          className="col-span-3 flex h-12 items-center justify-center gap-2 rounded-2xl bg-ink text-[15px] font-semibold text-white transition hover:bg-ink/90 md:col-span-1"
+          data-testid="save-bill"
+        >
+          <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M5 12.5l4.5 4.5L19 7.5" />
+          </svg>
+          {t.saveBill}
+        </button>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          disabled={off}
+          className={secondary}
+          data-testid="print-bill"
+        >
+          <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5a1 1 0 0 1-1 1h-2" />
+            <rect x="7" y="14" width="10" height="6" rx="1" />
+          </svg>
+          {t.print}
+        </button>
+        <button type="button" disabled={off} onClick={() => onShare(bill)} className={secondary}>
+          <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="6" height="6" rx="1" />
+            <rect x="14" y="4" width="6" height="6" rx="1" />
+            <rect x="4" y="14" width="6" height="6" rx="1" />
+            <path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h3v-3" />
+          </svg>
+          {t.upiQr}
+        </button>
+        <button
+          type="button"
+          disabled={off}
+          onClick={onWhatsApp}
+          className="flex h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#1FA855]/25 bg-[#E8F7EE] px-3 text-[14px] font-semibold text-[#0E6B4E] transition hover:bg-[#DCF2E5] disabled:opacity-40 disabled:hover:bg-[#E8F7EE]"
+        >
+          <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="currentColor" aria-hidden="true">
+            <path d="M12 2.5a9.4 9.4 0 0 0-8.1 14.2L2.6 21.4l4.8-1.3A9.4 9.4 0 1 0 12 2.5zm0 17.2a7.8 7.8 0 0 1-4-1.1l-.3-.2-2.8.7.8-2.7-.2-.3A7.8 7.8 0 1 1 12 19.7zm4.3-5.8c-.2-.1-1.4-.7-1.6-.8s-.4-.1-.5.1-.6.8-.8 1-.3.2-.5.1a6.4 6.4 0 0 1-3.2-2.8c-.2-.4.2-.4.6-1.2.1-.1 0-.3 0-.4l-.7-1.8c-.2-.4-.4-.4-.5-.4h-.5a.9.9 0 0 0-.7.3 2.8 2.8 0 0 0-.9 2.1 4.9 4.9 0 0 0 1 2.6 11.2 11.2 0 0 0 4.3 3.8c1.6.7 2.2.7 3 .6a2.6 2.6 0 0 0 1.7-1.2 2.1 2.1 0 0 0 .1-1.2c0-.1-.2-.2-.4-.3z" />
+          </svg>
+          WhatsApp
+        </button>
+      </div>
     </section>
   );
 }
