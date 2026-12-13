@@ -51,7 +51,12 @@ from app.gst import D
 from app.i18n import current_lang, reset_lang, set_lang
 from app.langdetect import detect_lang
 from app.layout_settings import dumps_layout, loads_layout
+from app import llm_actions
 from app.llm import start_parse
+from app.parser import parse as rule_parse
+
+# Follow-up answers the app asked for itself ("How many kilos?", "500 kilo, sure?") stay on the rules.
+_RULES_CONTEXT = {"confirm_discount", "confirm_qty", "need_qty", "need_item"}
 from app.models import Bill, Item
 from app.parser import canonical_unit
 from app.stt import transcribe
@@ -440,21 +445,46 @@ def create_app() -> FastAPI:
 
     @app.post("/api/bill/utterance")
     def utterance(body: UtteranceIn, db: Session = Depends(get_db)):
-        # The model call (if any) runs while the active bill loads; both take round trips.
-        pending = start_parse(body.text, db)
-        bill = get_or_create_active(db)
-        # Two utterances at once ("1 maggi" twice) must add up, not overwrite each other:
-        # take the bill row lock, then read its lines (Postgres; SQLite is single-writer).
-        db.execute(select(Bill.id).where(Bill.id == bill.id).with_for_update())
-        db.expire(bill, ["lines"])
-        parsed, parser_name = pending.result()
-        result = apply_parsed(db, bill, parsed, body.context, body.text)
+        # LLM-first (LLM_PROVIDER=openai and a key): one model call returns ordered actions, applied
+        # through the same billing functions. Answers to the app's own follow-up questions stay on the rules.
+        use_actions = llm_actions.actions_enabled() and (body.context or {}).get("kind") not in _RULES_CONTEXT
+        # The older model call (if any) runs while the active bill loads; both take round trips.
+        pending = None if use_actions else start_parse(body.text, db)
+
+        def locked_bill():
+            active = get_or_create_active(db)
+            # Two utterances at once ("1 maggi" twice) must add up, not overwrite each other:
+            # take the bill row lock, then read its lines (Postgres; SQLite is single-writer).
+            db.execute(select(Bill.id).where(Bill.id == active.id).with_for_update())
+            db.expire(active, ["lines"])
+            return active
+
+        bill = locked_bill()
+        spoken_lang = detect_lang(body.text, fallback=current_lang())
+        parsed_json = None
+        result = None
+        if use_actions:
+            try:
+                result, parsed_json = llm_actions.run(db, bill, body.text, spoken_lang, body.context)
+                parser_name = "llm-actions"
+            except Exception as exc:  # noqa: BLE001  timeout, HTTP error, invalid JSON, or a bad action
+                log.warning("parser=rules (llm-actions failed: %s)", type(exc).__name__ if not isinstance(exc, llm_actions.ActionParseError) else exc)
+                db.rollback()
+                bill = locked_bill()
+                result = None
+        if result is None:
+            if pending is None:
+                parsed, parser_name = rule_parse(body.text), "rules"
+            else:
+                parsed, parser_name = pending.result()
+            result = apply_parsed(db, bill, parsed, body.context, body.text)
+            parsed_json = parsed_for_json(parsed)
+            log.info("parser=%s", parser_name)
         db.commit()
         db.refresh(result["bill"])
-        spoken_lang = detect_lang(body.text, fallback=current_lang())
         return {
             "transcript": body.text,
-            "parsed": parsed_for_json(parsed),
+            "parsed": parsed_json,
             "parser": parser_name,
             "effects": result["effects"],
             # On screen. The header language, not the language that was spoken.

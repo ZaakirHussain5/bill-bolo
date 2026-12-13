@@ -1017,6 +1017,8 @@ def _speech(action: str, effects: list[dict], bill: Bill, lang: str | None = Non
     if action == "update" and len(updated) == 1 and not ambiguous:
         row = updated[0]
         parts.append(t("updated", lang, name=row["name"], qty=row["qty"]))
+    elif action == "update" and len(updated) > 1 and not ambiguous:
+        parts.append(t("updated_n", lang, n=len(updated)))
     elif removed and not added:
         parts.append(_removed_speech(removed, lang))
     elif added:

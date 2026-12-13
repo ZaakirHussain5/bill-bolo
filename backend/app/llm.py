@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.config import llm_model, llm_provider
 from app.models import Item
-from app.parser import LONG_INPUT_CHARS, _short_heard, canonical_unit, parse as rule_parse, split_discount
+from app.parser import LONG_INPUT_CHARS, _short_heard, canonical_unit, parse as rule_parse, split_discount, strip_command_words
 
 log = logging.getLogger("billbolo.llm")
 # The model call is plain HTTP, so it can run while the request loads the bill from the database.
@@ -78,6 +78,10 @@ def _coerce(data: dict, heard: str) -> dict:
     items = []
     for raw in data.get("items") or []:
         name = str(raw.get("name") or "").strip()
+        # "quantity of atta", "set atta": command words are never part of a product name.
+        name, was_command = strip_command_words(name)
+        if was_command and action == "add":
+            action = "update"
         if not name:
             continue
         qty_raw = raw.get("qty")
@@ -117,6 +121,9 @@ def _llm_request(text: str, catalogue_hint: str, provider: str) -> dict:
         "Do not calculate prices, GST, or totals. "
         "action is add, update, remove, query, share, or clear. "
         "update fixes a quantity already on the bill (nahi, do doodh -> doodh qty 2). "
+        "Setting a quantity is update too: 'change the quantity of atta to 10', 'quantity of atta 10', 'atta ki quantity 10 karo', "
+        "'set atta to 10', 'make atta 10 kilo', 'atta ko 10 karo' -> update, name atta, qty 10. "
+        "Never put quantity, change, set or update in a name. "
         "remove drops an item (atta hatao). If one sentence adds and removes "
         "(2 maggi daalo, atta hatao), action is add and remove lists the names to drop; otherwise remove is []. "
         "query is the total (kitna hua). "
@@ -210,7 +217,8 @@ def start_parse(text: str, db: Session) -> PendingParse:
     # Customer and discount phrases stay on the rule parser so a model
     # is never required to fill a bill header or to do money.
     ruled = rule_parse(text)
-    if ruled.get("action") in {"customer", "discount"}:
+    if ruled.get("action") in {"customer", "discount"} or ruled.get("set_qty"):
+        # "set atta to 10" is a structural command the rules read exactly; the model adds nothing and may mis-name it.
         return PendingParse(ready=(ruled, "rules"))
     # "ek doodh, 10 percent discount": the discount stays on the rules; only the
     # rest goes to the model, so "10 percent discount" can never become an item.

@@ -506,8 +506,25 @@ def price_spans(tokens: list[str]) -> list[tuple[int, int]]:
     return spans
 
 
+# Words that start a "change the quantity of X" command. They are never part of a product name.
+NAME_LEAD_WORDS = {
+    "quantity", "qty", "quantiti", "kvantiti", "kwantiti", "matra", "matraa", "maatra", "miqdar", "miqdaar", "tadad",
+    "change", "update", "set", "modify", "edit", "adjust",
+}
+
+
+def strip_command_words(name: str) -> tuple[str, bool]:
+    """Drop "quantity of", "change", "set", "update" and friends from the front of a product name."""
+    tokens = name.split()
+    stripped = False
+    while tokens and (tokens[0].lower() in NAME_LEAD_WORDS or (stripped and tokens[0].lower() in EDGE_WORDS)):
+        tokens.pop(0)
+        stripped = True
+    return " ".join(tokens), stripped
+
+
 def _cleanup_name(tokens: list[str]) -> str:
-    while tokens and tokens[0] in EDGE_WORDS:
+    while tokens and (tokens[0] in EDGE_WORDS or tokens[0] in NAME_LEAD_WORDS):
         tokens.pop(0)
     while tokens and tokens[-1] in EDGE_WORDS:
         tokens.pop()
@@ -625,6 +642,77 @@ def parse_chunk(original_chunk: str) -> dict | None:
             out["amount"] = price["value"]
             out["amount_kind"] = price["kind"]
     return out
+
+
+# --- "change the quantity of X to N" -------------------------------------------------------------
+# English, Hinglish and Hindi (Devanagari is romanised first). The command is cleaned down to
+# "X N unit" and read with parse_chunk, so numbers, units, fractions and rates work as everywhere else.
+_QTY_WORDS = r"(?:quantity|qty|quantiti|kvantiti|kwantiti|matra|matraa|maatra|miqdar|miqdaar|tadad)"
+_SET_LEAD_RE = re.compile(
+    r"^(?:(?:please|pls|can you|could you|can u|you can|i want to|i want you to|i would like to|i d like to|i need to|"
+    r"lets|let s|bhaiya|bhai|ok|okay|haan|acha|accha|ab|abhi|zara|toh)\s+)*"
+    r"(?P<verb>change|update|set|make|modify|edit|adjust|correct|fix|reduce|decrease|increase|raise|lower)\b\s*"
+)
+_SET_TAIL_RE = re.compile(
+    r"\s+(?:(?:kar|karo|kardo|karde|kijiye|kijie|badlo|badal|badli)(?:\s+(?:do|de|dijiye|dijie|dena|den|diijiye))?"
+    r"|rakho|rakh\s+do|ho\s+jaye|ho\s+jaaye|hona\s+chahiye|hona\s+chahie)$"
+)
+_POLITE_TAIL_RE = re.compile(r"\s+(?:please|pls|ji|na|bhaiya|bhai|zara)$")
+_QTY_OF_RE = re.compile(r"\b(?:(?:ki|ka|ke)\s+)?(?:the\s+)?" + _QTY_WORDS + r"(?:\s+(?:of|for|ki|ka|ke|ko))?\b")
+_SET_GLUE = {"to", "ko", "into", "as", "mein", "me", "par", "hai", "is", "be", "should", "now", "ab", "the"}
+_NEG_LEAD = {"nahi", "nahin", "nai", "galat", "sorry", "no", "nope", "actually", "wait", "aur", "and", "plus", "also"}
+
+
+def parse_set_qty_chunk(original_chunk: str) -> dict | None:
+    """One chunk of a set-quantity command, or None when the chunk is not one."""
+    roman = for_parse(original_chunk)
+    tokens = roman.split()
+    while tokens and tokens[0] in _NEG_LEAD:
+        tokens.pop(0)
+    roman = " ".join(tokens)
+    if not roman:
+        return None
+    lead = _SET_LEAD_RE.match(roman)
+    if lead is None and ADD_VERB_RE.search(roman):
+        return None  # "add parle g paanch kar do" stays an add
+    if lead:
+        if lead.group("verb") in {"increase", "decrease", "reduce", "raise", "lower"} and " by " in f" {roman} ":
+            return None  # relative change ("increase atta by 2"): not a set
+        roman = roman[lead.end():]
+    roman = _POLITE_TAIL_RE.sub("", roman)
+    tail = _SET_TAIL_RE.search(roman)
+    if tail:
+        roman = roman[: tail.start()]
+    had_qty_word = _QTY_OF_RE.search(roman) is not None
+    if had_qty_word:
+        roman = _QTY_OF_RE.sub(" ", roman)
+    if not (lead or tail or had_qty_word):
+        return None
+    cleaned = " ".join(tok for tok in roman.split() if tok not in _SET_GLUE)
+    parsed = parse_chunk(cleaned)
+    if not parsed or not parsed.get("qty_given"):
+        return None
+    name, _ = strip_command_words(parsed["name"])
+    parsed["name"] = name
+    if not name and not (lead or tail):
+        return None
+    parsed["heard"] = _short_heard(original_chunk.strip(" ,"))
+    return parsed
+
+
+def parse_set_qty(text: str) -> list[dict] | None:
+    """Items for "change/set/make the quantity of X to N" style commands, else None.
+
+    One set-quantity chunk makes the whole sentence a set-quantity command ("set atta to 10 and besan to 5")."""
+    text = re.sub(r"^\s*((nahi|nahin|nai|galat|sorry|no|nope|actually|wait|नहीं|नही)\s*,?\s*)+", "", text, count=1, flags=re.I)
+    chunks = [piece for part in split_chunks(text) for piece in split_runon(part)]
+    found = [parse_set_qty_chunk(chunk) for chunk in chunks]
+    if not any(found):
+        return None
+    items = []
+    for chunk, parsed in zip(chunks, found):
+        items.append(parsed or parse_chunk(chunk))
+    return [item for item in items if item]
 
 
 HEARD_MAX = 120
@@ -1069,6 +1157,14 @@ def _parse(text: str) -> dict:
             if added.get("action") == "add" and added.get("items"):
                 added["remove"] = mixed[1]
                 return added
+    corrective = any(
+        NEG_START_RE.match(for_parse(piece)) for part in split_chunks(raw) for piece in [part]
+    ) or UPDATE_RE.match(for_parse(raw)) is not None
+    if action in {"add", "update"} and (not corrective or _QTY_OF_RE.search(for_parse(raw))):
+        # "nahi, make it two lux soap" keeps its older correction path; a quantity word makes it a set command.
+        set_items = parse_set_qty(raw)
+        if set_items:
+            return {"action": "update", "items": set_items, "set_qty": True}
     body = _strip_action(raw, action)
     replace: list[str] = []
     if action in {"add", "update"}:
@@ -1095,6 +1191,11 @@ def _parse(text: str) -> dict:
             chatter = True
             continue
         items.append(parsed)
+    if action == "update" and items and _QTY_OF_RE.search(for_parse(raw)) and not any(
+        item.get("qty_given") or "rate" in item or "amount" in item for item in items
+    ):
+        # "change the quantity of atta" with no number: ask how many, never set the line to 1.
+        action = "add"
     out = {"action": action, "items": items}
     if replace:
         out["replace"] = replace

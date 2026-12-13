@@ -236,7 +236,7 @@ def romanize(text: str) -> str:
 # Spelling variants speech-to-text produces for common Hinglish words.
 ROMAN_VARIANTS = {
     "dudh": "doodh", "dhoodh": "doodh", "doodth": "doodh", "dood": "doodh",
-    "aata": "atta", "aataa": "atta", "ata": "atta", "attaa": "atta",
+    "aata": "atta", "aataa": "atta", "ate": "atta", "aate": "atta", "ata": "atta", "attaa": "atta",
     "cheeni": "chini", "chinni": "chini",
     "chaawal": "chawal", "chaval": "chawal",
     "saboon": "sabun", "sabon": "sabun",
