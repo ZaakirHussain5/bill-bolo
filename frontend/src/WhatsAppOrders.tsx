@@ -253,7 +253,7 @@ export function WhatsAppOrders() {
     const today = dayKey(new Date(minute * 60000).toISOString());
     const todays = bills.filter((order) => dayKey(order.created_at) === today);
     const value = todays.reduce((sum, order) => sum + Number(order.total || 0), 0);
-    return { count: todays.length, value, last: orders[0]?.created_at ?? "" };
+    return { count: todays.length, value, last: bills[0]?.created_at ?? "" };
   }, [bills, orders, minute]);
 
   function ago(iso: string | number): string {
@@ -317,23 +317,27 @@ export function WhatsAppOrders() {
             </section>
           ) : null}
           {open.length && bills.length ? <h3 className="mb-3 text-[18px] font-semibold tracking-tight">{t.waBillsHeading}</h3> : null}
-          <section className="mb-4 grid grid-cols-3 gap-2 md:gap-3" data-testid="wa-stats">
-            <Stat label={t.waOrdersToday} value={String(stats.count)} />
-            <Stat label={t.waValueToday} value={rupee(stats.value)} />
-            <Stat label={t.waLastOrder} value={stats.last ? clock(stats.last) : t.waNone} hint={stats.last ? ago(stats.last) : ""} />
-          </section>
-          <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="wa-order-list">
-            {bills.map((order) => (
-              <OrderCard
-                key={order.id}
-                order={order}
-                fresh={Boolean(fresh[order.id])}
-                lang={lang}
-                time={clock(order.created_at)}
-                ago={ago(order.created_at)}
-              />
-            ))}
-          </ul>
+          {bills.length ? (
+            <>
+            <section className="mb-4 grid grid-cols-3 gap-2 md:gap-3" data-testid="wa-stats">
+              <Stat label={t.waOrdersToday} value={String(stats.count)} />
+              <Stat label={t.waValueToday} value={rupee(stats.value)} />
+              <Stat label={t.waLastOrder} value={stats.last ? clock(stats.last) : t.waNone} hint={stats.last ? ago(stats.last) : ""} />
+            </section>
+            <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="wa-order-list">
+              {bills.map((order) => (
+                <OrderCard
+                  key={order.id}
+                  order={order}
+                  fresh={Boolean(fresh[order.id])}
+                  lang={lang}
+                  time={clock(order.created_at)}
+                  ago={ago(order.created_at)}
+                />
+              ))}
+            </ul>
+            </>
+          ) : null}
         </>
       )}
       {notice ? (
@@ -939,7 +943,7 @@ function LineRow({ order, line, lang, mutate }: { order: WhatsAppOrder; line: Wh
       <div className="flex items-start justify-between gap-2">
         <p className="min-w-0 flex-1 text-[14.5px] font-medium leading-snug">{name}</p>
         <p className={"tabular shrink-0 text-[14.5px] font-semibold " + (unpriced ? "text-[#9A5A07]" : "")}>
-          {line.amount !== null ? rupee(line.amount, true) : "—"}
+          {line.amount !== null ? rupee(line.amount, true) : <span className="text-[12.5px] font-semibold">{t.waRateNeeded}</span>}
         </p>
         <button
           type="button"
@@ -996,7 +1000,7 @@ function LineRow({ order, line, lang, mutate }: { order: WhatsAppOrder; line: Wh
           <input
             value={rate}
             inputMode="decimal"
-            placeholder={unpriced ? t.waRateNeeded : t.waRate}
+            placeholder={t.waRate}
             aria-label={t.waRate + " " + name}
             className="tabular w-[58px] min-w-0 bg-transparent text-[14px] font-semibold outline-none placeholder:text-[12.5px] placeholder:font-medium placeholder:text-[#B86E0A]/80 sm:w-[76px]"
             data-testid="wa-rate"
