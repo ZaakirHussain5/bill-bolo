@@ -2,7 +2,7 @@
 
 Bill Bolo is voice billing for India's small merchants and retailers. A shopkeeper speaks a sale in Hindi, English or Hinglish and gets a correct, GST-itemised bill in seconds, fixes it by voice, and shares it on WhatsApp or as a UPI QR. Kirana shops are the first market. Pharmacies, hardware, stationery, small wholesalers, and dhabas and cafés come next.
 
-The layout is responsive: a two-column voice + bill workspace with a top bar on tablets and desktops, and a single column with bottom tabs on phones.
+The layout is responsive: on tablets and desktops, billing shows the catalogue as a horizontal strip of item cards beside the bill, with discount, GST and the bill actions across the bottom, and a bottom navigation bar (Billing, Catalogue, Customers, History, WhatsApp, Reports, Layout). Phones use a single column with bottom tabs.
 
 | Desktop (1440 px) | Phone (390 px) |
 | --- | --- |
@@ -10,7 +10,9 @@ The layout is responsive: a two-column voice + bill workspace with a top bar on 
 | ![Unknown item with a required rate](docs/screenshots/unknown-rate-desktop.png) | ![Unknown item on phone](docs/screenshots/unknown-rate-phone.png) |
 | ![Follow-up question](docs/screenshots/followup-desktop.png) | ![Follow-up question on phone](docs/screenshots/followup-phone.png) |
 
-More: [tablet](docs/screenshots/billing-tablet.png) · [“Which one?” disambiguation](docs/screenshots/disambiguation-desktop.png) · [catalogue](docs/screenshots/catalogue-desktop.png) · [history](docs/screenshots/history-desktop.png) · [Hindi mode](docs/screenshots/hindi-desktop.png). Regenerate with `node scripts/shoot.mjs` (needs Playwright).
+More: [tablet](docs/screenshots/billing-tablet.png) · [“Which one?” disambiguation](docs/screenshots/disambiguation-desktop.png) · [catalogue](docs/screenshots/catalogue-desktop.png) · [history](docs/screenshots/history-desktop.png) · [Hindi mode](docs/screenshots/hindi-desktop.png) · [Reports talk-back](docs/screenshots/reports-ask-desktop.png). Regenerate with `node scripts/shoot.mjs` (needs Playwright).
+
+Reports talk-back: a Hinglish question, `pichle mahine kitni bikri hui?`, gets a Hinglish answer and spoken reply while the app is set to English, and the Ask panel sits beside the report instead of covering the date pills.
 
 ## How the voice flow works
 
@@ -25,6 +27,8 @@ More: [tablet](docs/screenshots/billing-tablet.png) · [“Which one?” disambi
   - an item with no quantity (“atta”) → “How many kilos of Aashirvaad Atta?” → answer “three”
   - a quantity with no item (“two”) → “Which item do you want 2 of?” → answer “Maggi”
   - an ambiguous name (“one soap”) still shows the **Which one?** chips.
+- **Quantity corrections.** A set-quantity command changes the line already on the bill instead of adding a new item. `change the quantity of Ashirwad Atta to 10`, `atta ki quantity 10 karo`, `atta 10 kilo kar do`, `set atta to 10`, `make atta 10 kilo` and the Devanagari equivalents set that line to the new quantity. The line is matched even with a spelling variant (Ashirwad/Aashirvaad) and keeps its own unit. Command words such as “quantity”, “change” or “set” never become part of an item name, so “Quantity Of …” no longer appears as an item. Relative changes are understood too: `increase atta by 2`, `atta 2 kilo aur badhao` or `2 kilo aur atta` add to the line, and `ek kilo atta kam karo` takes away from it. Quantity guardrails still apply.
+- **Catalogue strip on billing.** The catalogue sits on the billing screen as a horizontal strip of item cards that scrolls sideways, with a small “Catalogue” title, category chips and a search icon that expands on click. Each card has − / + and **Add**. On tablets and desktops the strip fills the left column so it lines up with the bill, and the discount, GST and action section stays across the bottom as before (#26).
 
 **Live demo:** https://bill-bolo.vercel.app (Vercel; open in Chrome for the mic. Demo data resets on cold start.) The site opens on the billing screen. WhatsApp voice-note billing is a working MVP on this branch (see below); it is not on the live site until this branch is merged.
 
@@ -56,6 +60,7 @@ Speech is decided per utterance:
 
 - **Listening.** OpenAI and Sarvam accept English, Hinglish and Hindi on every clip, including a switch mid-sentence. The request does not read `X-Bill-Lang`. OpenAI `gpt-transcribe` always sends `languages[]=en,hi`, one prompt that names all three, and the active catalogue names (up to 50) as `keywords[]`. Older models (`whisper-1`, `gpt-4o-transcribe`) are not given a single language code, so they auto-detect; the catalogue names go in the prompt. Sarvam Saaras v4 uses `language_code=unknown` and `mode=transcribe` (native script), with the same names as `keyterms`. `SARVAM_LANGUAGE` and `SARVAM_MODE` still override that. The browser microphone can only be given one language tag, so without a server key it stays on `hi-IN` and no longer follows the switcher.
 - **Speaking.** The reply is said in the language of that utterance. Devanagari is Hindi, Roman Hindi words (`ek`, `do`, `doodh`, `bhejo`) are Hinglish, and English words are English. A bare number, `skip`, or a brand with no other cue keeps the on-screen language. The words on screen stay in the switcher's language, so the screen can say “Added 3 items” while the voice says “3 चीज़ें जोड़ दीं”.
+- **Reports talk-back.** Answers in Reports (“Talk to your data”) follow the language of the question, English, Hinglish or Hindi, whatever language is selected in the header. The question language comes from the shared detector plus Reports Hinglish and English word lists; the selected language is used only when the question has no language of its own, such as a bare number or a product name. The reply carries `speech_lang`, and the panel speaks the answer with that language and its locale (#29).
 - **WhatsApp.** The reply text and the PDF labels follow the customer's voice note or text message. A short follow-up such as `90` stays in the language of the previous message. `WHATSAPP_LANGUAGE`, or `APP_LANGUAGE` when that is unset, is only the fallback before any language has been detected.
 
 Parsing does not depend on the switcher. The rule parser accepts English, Hinglish and Devanagari Hindi (number words, Devanagari digits, units, item names, corrections, removals and commands) in any mode. After transcription it fixes common spelling variants (`aata`→atta, `dudh`→doodh, `parley g`/`पारलेजी`→Parle-G, `मैगी`/`maigi`→Maggi, `aashirwad`→Aashirvaad) and splits run-on orders without commas (“two kilo atta one parle g three amul milk”). The transcript is not shown on screen. The correction box after a failed listen is the only place it appears.
@@ -70,9 +75,11 @@ Docker Compose reads a `.env` file in this directory (see `.env.example`) and in
 | `STT_PROVIDER` | optional | empty → `openai` if `OPENAI_API_KEY` is set, else `sarvam` if `SARVAM_API_KEY` is set, else `browser` | **Recommended: `openai`.** The page records each utterance (Opus, ≤20 s, ends after a 1.3 s pause) and the server transcribes it with OpenAI `gpt-transcribe`. `sarvam` uses Sarvam Saaras v4 instead. `browser` uses Chrome’s Web Speech API on the device (no key, noticeably weaker on Hinglish and brand names). An explicit provider with no key falls back to the browser. |
 | `SARVAM_API_KEY` | optional | empty | Sarvam subscription key. Sent as `api-subscription-key`. Catalogue names are passed as Saaras v4 keyterms. |
 | `OPENAI_API_KEY` | optional (recommended) | empty | Server speech-to-text (`gpt-transcribe`, the live demo uses this), and intent parsing when `LLM_PROVIDER=openai`. Kept server-side only; never sent to the browser. |
-| `LLM_PROVIDER` | optional | empty → rules | `openai` or `groq`. Anything else, or a missing key, uses the deterministic rule parser (English, Hinglish and Hindi). The model is never asked to compute money. |
+| `LLM_PROVIDER` | optional | empty → rules | `openai` or `groq`. Anything else, or a missing key, uses the deterministic rule parser (English, Hinglish and Hindi). With `openai` (and `OPENAI_API_KEY`) the AI action parser below is used. The model is never asked to compute money. |
 | `GROQ_API_KEY` | optional | empty | Groq key for OpenAI-compatible chat completions when `LLM_PROVIDER=groq`. |
 | `LLM_MODEL` | optional | `gpt-4.1-mini` (OpenAI) or `llama-3.3-70b-versatile` (Groq) | Overrides the chat model. |
+| `LLM_TIMEOUT_S` | optional | `2.5` | Seconds to wait for the AI action parser before falling back to the rules parser (minimum 0.5). |
+| `LLM_ACTIONS` | optional | `1` | Set `0` to keep the older item-only model path instead of the action parser. |
 | `DATA_CHAT_MODEL` | optional | `gpt-6-luna` | Small OpenAI model for Talk to your data. Uses `OPENAI_API_KEY`. With no key, the listed sales questions still answer and anything else says so. |
 | `DEMO_REPORTS` | optional | `1` | Sample bills for the shared shop. Set `0` to leave reports empty. |
 | `STT_MODEL` | optional | `gpt-transcribe` or `saaras:v4` | Overrides the transcription model. `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1` still work (no single language code; item names in the prompt) but OpenAI deprecated them (shutdown 26 Feb 2027) and they scored lower in our audio check. |
@@ -244,6 +251,20 @@ Send a voice note from the allow-listed phone to the test number, for example "�
 ![Hindi bill PDF from a voice note](docs/screenshots/whatsapp-bill-hi.png)
 
 
+## AI action parser
+
+With `LLM_PROVIDER=openai` (and `OPENAI_API_KEY` set), each utterance goes through one OpenAI call, `gpt-4.1-mini` by default, that returns an ordered list of bill actions as strict JSON (`json_schema`, `strict: true`). **This is not on in production unless `LLM_PROVIDER=openai` is set there.** With the default (unset), the live site uses the rules parser, including the set-quantity fix above.
+
+- **What the model sees:** the current bill lines, a trimmed catalogue, the language and the utterance.
+- **Actions:** `add`, `set_qty`, `change_qty_by`, `remove`, `swap`, `set_rate`, `set_discount`, `set_gst`, `set_customer`, `query`, `share`, `clear_bill`, `clarify` and `unknown_item`.
+- **Guardrails:** the model only reads; it never touches money. Every action is checked against the bill, the catalogue and the words actually said (line and item ids must exist, rates and discounts must have been said, unknown names must have been said), then applied through the same billing functions the rules parser uses, so quantity caps and confirmations, discount confirmation, rate sanity and the long-input summary still hold.
+- **Fallback:** a timeout (`LLM_TIMEOUT_S`, default 2.5 s), an HTTP error, invalid JSON or an apply error falls back to the rules parser. Answers to the app's own follow-up questions stay on the rules.
+- **Eval:** `eval/llm_actions_eval.py` runs the live model. With `gpt-4.1-mini` it passed 42/42 on the tuning set and 21/21 on the held-out set, with model-call latency p50 ~0.85 s and p95 ~1.4 s and no fallbacks. Results are in `eval/llm_actions_results.json` and `eval/llm_actions_results_holdout.json`.
+
+### Reports panel
+
+On Reports, opening the **Ask your bills** panel pushes the report over instead of covering it: the report column narrows, so the date range pills move left (and wrap on a tablet). This also applies to the fixed panel shown after the first question, which used to cover the pills. On tablet widths the panel is 340 px wide instead of 400 px. The panel closes with an icon-only **X** button (44 px tap target, with a label in the current language) instead of the old “Collapse” text button. The phone layout is unchanged (#27).
+
 ## Matching and disambiguation
 
 The seeded catalogue is 45 kirana items. Each has a unit, a GST-inclusive price, a rate of 0, 5, 12 or 18 percent, and aliases in Roman and Devanagari.
@@ -310,7 +331,7 @@ Failures:
 
 Item accuracy, quantity accuracy and totals-correct are defined in that block. Caveat: the labelled utterances were written by the same team that wrote the parser, and the English and Hindi cases are typed text rather than real speech-recognition output, so treat these as regression numbers, not field accuracy. The one known English failure is kept in the set on purpose. The 22 follow-up cases (`eval/clarify.json`) were also written by us; the first run missed 2 (“tell me a joke”, “five hundred grams”), which were then fixed, so their 100% is not an independent measure either. Time-to-bill against typing is not measured.
 
-`make test` runs the pytest suite, including the demo script above.
+`make test` runs the pytest suite, including the demo script above. On 13 Dec 2026 (main at `7d328ac`) that is 449 backend tests passing, and `npm test` in `frontend/` passes 20 frontend tests.
 
 ### Speech-to-text audio check
 
