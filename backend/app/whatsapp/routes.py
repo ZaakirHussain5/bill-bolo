@@ -337,6 +337,23 @@ def test_incoming(body: TestIncomingIn, db: Session = Depends(get_db)):
     return {"message_id": mid, "replies": replies}
 
 
+@router.post("/test/cleanup")
+def test_cleanup(db: Session = Depends(get_db)):
+    """Preview and local testing only: delete every order from a fictional 1-555-01xx number.
+
+    The WhatsApp bill counter is wound back only when no other bill came after them.
+    """
+    if not test_hooks_enabled():
+        raise HTTPException(404, "not found")
+    _viewer(db)
+    store = get_deps().store
+    tests = [d for d in store.list_drafts(orders_shop(), 500) if drafts.is_test_phone(d.get("phone") or "")]
+    ids = [d["id"] for d in tests]
+    phones = sorted({d.get("phone") or "" for d in tests if d.get("phone")})
+    numbers = [int(d["bill_number"]) for d in tests if d.get("bill_number")]
+    return {"found": len(ids), "bill_numbers": sorted(numbers), **store.purge_test(ids, phones, numbers)}
+
+
 @router.post("/simulate")
 def simulate(body: SimulateIn):
     """Local dry run. Off unless WHATSAPP_SIMULATOR=1. Does not call Meta."""

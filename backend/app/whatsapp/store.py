@@ -15,7 +15,7 @@ import threading
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from sqlalchemy import Integer, String, Text, select, update
+from sqlalchemy import Integer, String, Text, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -66,6 +66,8 @@ class Store(Protocol):
     def delete_draft(self, draft_id: str) -> bool: ...
 
     def claim_draft(self, draft_id: str) -> bool: ...
+
+    def purge_test(self, draft_ids: list[str], phones: list[str], bill_numbers: list[int]) -> dict: ...
 
 
 class WaBase(DeclarativeBase):
@@ -351,11 +353,30 @@ class MemoryStore:
             row["status"] = "billing"
             return True
 
+    def purge_test(self, draft_ids: list[str], phones: list[str], bill_numbers: list[int]) -> dict:
+        with self._lock:
+            orders = sum(1 for i in draft_ids if self._orders.pop(i, None) is not None)
+            drafts = sum(1 for i in draft_ids if self._drafts.pop(i, None) is not None)
+            for wamid in [w for w, o in self._order_msgs.items() if o in draft_ids]:
+                del self._order_msgs[wamid]
+            for phone in phones:
+                self._convs.pop(canon_phone(phone), None)
+            rewound = False
+            if bill_numbers and self._bill_no == max(bill_numbers) and _contiguous(bill_numbers):
+                self._bill_no = min(bill_numbers) - 1
+                rewound = True
+            return {"orders": orders, "drafts": drafts, "rewound": rewound}
+
     def list_orders(self, shop: str, limit: int = 50) -> list[dict]:
         with self._lock:
             rows = [copy.deepcopy(row) for row in self._orders.values() if row.get("shop") == (shop or "default")]
         rows.sort(key=lambda row: (row.get("created_at") or "", row["id"]), reverse=True)
         return rows[: max(1, limit)]
+
+
+def _contiguous(numbers: list[int]) -> bool:
+    ordered = sorted(set(numbers))
+    return bool(ordered) and len(ordered) == len(numbers) and ordered[-1] - ordered[0] == len(ordered) - 1
 
 
 def _move(row, status: str, error: str) -> None:
@@ -549,6 +570,25 @@ class SqlStore:
             )
             db.commit()
             return bool(result.rowcount)
+
+    def purge_test(self, draft_ids: list[str], phones: list[str], bill_numbers: list[int]) -> dict:
+        """Remove test orders. The bill counter goes back only if no other bill came after them."""
+        with self._lock:
+            with self._session() as db:
+                orders = db.execute(delete(OrderRow).where(OrderRow.id.in_(draft_ids))).rowcount if draft_ids else 0
+                drafts = db.execute(delete(DraftRow).where(DraftRow.id.in_(draft_ids))).rowcount if draft_ids else 0
+                if draft_ids:
+                    db.execute(delete(OrderMessageRow).where(OrderMessageRow.order_id.in_(draft_ids)))
+                    db.execute(delete(MessageRow).where(MessageRow.message_id.in_(draft_ids)))
+                if phones:
+                    db.execute(delete(ConversationRow).where(ConversationRow.phone.in_([canon_phone(p) for p in phones])))
+                rewound = False
+                row = db.get(MetaRow, "bill_no")
+                if row is not None and bill_numbers and _contiguous(bill_numbers) and int(row.value or 0) == max(bill_numbers):
+                    row.value = str(min(bill_numbers) - 1)
+                    rewound = True
+                db.commit()
+                return {"orders": orders, "drafts": drafts, "rewound": rewound}
 
     def list_orders(self, shop: str, limit: int = 50) -> list[dict]:
         with self._session() as db:

@@ -267,3 +267,19 @@ def test_sql_store_drafts_roundtrip(tmp_path):
     assert store.claim_draft("d1") is False
     assert store.delete_draft("d1") is True
     assert store.get_draft("d1") is None
+
+
+def test_test_cleanup_removes_only_test_orders(client, monkeypatch):
+    store, graph = _install(monkeypatch)
+    assert client.post("/api/whatsapp/test/cleanup").status_code == 404
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    _post(client, text_payload(PHONE, "do kilo atta", "wamid.REAL"))
+    client.post("/api/whatsapp/test/incoming", json={"text": "do kilo atta"})
+    client.post("/api/whatsapp/test/incoming", json={"text": ORDER, "phone": "15550100002"})
+    assert len(_orders(client)) == 3
+    done = client.post("/api/whatsapp/test/cleanup").json()
+    assert done["found"] == 2 and done["orders"] == 1 and done["drafts"] == 2
+    # A real bill (#1) came before the test bill (#2), so the counter goes back to 1.
+    assert done["bill_numbers"] == [2] and done["rewound"] is True
+    assert [o["id"] for o in _orders(client)] == ["wamid.REAL"]
+    assert store.next_bill_number() == 2
