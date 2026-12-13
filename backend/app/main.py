@@ -44,6 +44,7 @@ from app.billing import (
     summarize_bill,
 )
 from app.customer import apply_customer
+from app.guardrails import check_manual_qty
 from app.config import public_config, static_dir, stt_provider
 from app.db import get_db, init_db
 from app.gst import D
@@ -124,6 +125,14 @@ class CustomerIn(BaseModel):
     phone: str | None = None
     gstin: str | None = None
     state: str | None = None
+
+
+def check_manual_message(qty: Decimal, unit: str | None) -> str:
+    try:
+        check_manual_qty(qty, unit)
+    except ValueError as exc:
+        return str(exc)
+    return "Quantity must be more than zero"
 
 
 def _check_money(price: str, gst_rate: str, unit: str) -> str:
@@ -392,12 +401,22 @@ def create_app() -> FastAPI:
     @app.patch("/api/bill/adjustments")
     def update_adjustments(body: AdjustIn, db: Session = Depends(get_db)):
         bill = get_or_create_active(db)
+        discount_kind, discount_value = body.discount_kind, body.discount_value
+        if discount_kind == "flat" and discount_value not in (None, ""):
+            # A flat discount is never stored above the bill's subtotal.
+            try:
+                flat = D(discount_value)
+                subtotal = D(serialize_bill(bill)["subtotal"])
+            except Exception:  # noqa: BLE001
+                flat = subtotal = None
+            if flat is not None and subtotal > 0 and flat > subtotal:
+                discount_value = f"{subtotal:.2f}"
         try:
             set_adjustments(
                 db,
                 bill,
-                discount_kind=body.discount_kind,
-                discount_value=body.discount_value,
+                discount_kind=discount_kind,
+                discount_value=discount_value,
                 gst_mode=body.gst_mode,
                 tax_split=body.tax_split,
                 shop_state_name=body.shop_state,
@@ -429,7 +448,7 @@ def create_app() -> FastAPI:
         db.execute(select(Bill.id).where(Bill.id == bill.id).with_for_update())
         db.expire(bill, ["lines"])
         parsed, parser_name = pending.result()
-        result = apply_parsed(db, bill, parsed, body.context)
+        result = apply_parsed(db, bill, parsed, body.context, body.text)
         db.commit()
         db.refresh(result["bill"])
         spoken_lang = detect_lang(body.text, fallback=current_lang())
@@ -459,6 +478,13 @@ def create_app() -> FastAPI:
         if qty <= 0:
             raise HTTPException(400, "Quantity must be more than zero")
         qty, unit, rate = choose_price(item, qty, canonical_unit(body.unit) if body.unit else None, body.heard)
+        try:
+            from app.parser import convert_qty
+
+            in_unit, line_unit = convert_qty(qty, unit, item.unit)
+            check_manual_qty(in_unit, line_unit)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         add_known(db, bill, item, qty, unit, body.heard, rate)
         db.refresh(bill)
         return serialize_bill(bill)
@@ -471,6 +497,12 @@ def create_app() -> FastAPI:
             qty = D(body.qty)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(400, "Quantity must be a number") from exc
+        if qty <= 0:
+            raise HTTPException(400, "Quantity must be more than zero")
+        try:
+            check_manual_qty(qty, unit)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         item = create_catalogue_item(
             db,
             name=body.name,
@@ -502,10 +534,21 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "GST must be 0, 5, 12 or 18")
         if body.qty is not None:
             try:
-                if D(body.qty) <= 0:
-                    raise ValueError
+                qty = D(body.qty)
             except Exception as exc:  # noqa: BLE001
-                raise HTTPException(400, "Quantity must be more than zero") from exc
+                raise HTTPException(400, "Quantity must be a number") from exc
+            if not qty.is_finite() or qty < 0:
+                raise HTTPException(400, check_manual_message(qty, line.unit))
+            if qty == 0:
+                # Zero means remove, the same as the minus button on the last one.
+                db.delete(line)
+                db.commit()
+                db.refresh(bill)
+                return serialize_bill(bill)
+            try:
+                check_manual_qty(qty, line.unit)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         set_line_rate(
             db,
             bill,

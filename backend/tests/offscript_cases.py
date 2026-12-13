@@ -84,7 +84,7 @@ CASES = [
     ("G1 maggi ka rate 15 kar do", "hinglish", [], "maggi ka rate 15 kar do", lambda r, b: not any("Rate" in n for n in names(b)), True),
     ("G2 2 maggi at 20 rupees each", "en", [], "2 maggi at 20 rupees each", lambda r, b: only(b, **{MAGGI: "2"}), True),
     ("G3 do packet maggi bees rupaye wala", "hinglish", [], "do packet maggi bees rupaye wala", lambda r, b: only(b, **{MAGGI: "2"}), True),
-    ("G4 discount 50 rupees", "en", ["2 maggi"], "discount 50 rupees", lambda r, b: b["discount_kind"] == "flat" and b["discount_value"] == "50.00", False),
+    ("G4 discount 50 rupees", "en", ["2 maggi"], "discount 50 rupees", lambda r, b: b["discount_kind"] == "" and (r.get("clarify") or {}).get("kind") == "confirm_discount", False),  # guardrails: ₹50 is more than the ₹28 bill, so it asks first
     ("G5 remove discount", "en", ["2 maggi", "discount 50 rupees"], "remove discount", lambda r, b: b["discount_kind"] == "", False),
     ("H1 devanagari digit", "hi", [], "२ किलो आटा", lambda r, b: only(b, **{ATTA: "2"}), False),
     ("H2 correction inside order", "hinglish", [], "2 kilo aata aur 1 kg chini, nahi chini 2", lambda r, b: only(b, **{ATTA: "2", SUGAR: "2"}), False),

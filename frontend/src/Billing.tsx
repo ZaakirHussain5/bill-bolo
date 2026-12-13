@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { Adjustments } from "./Adjustments";
+import { DiscountConfirm, clampDiscount, isBigDiscount } from "./DiscountConfirm";
 import { BillingCatalogue } from "./BillingCatalogue";
 import { CustomerBar, type CustomerControl } from "./Customer";
 import { FallbackPanel, type VoiceFailure } from "./Fallback";
@@ -1043,9 +1044,12 @@ function qtyText(qty: string) {
 function LineDiscount({ line, onLineDiscount }: { line: Line; onLineDiscount: (id: number, kind: string, value: string) => void }) {
   const { t } = useLang();
   const [value, setValue] = useState(line.discount_kind === "percent" ? line.discount_value : "");
+  const [pending, setPending] = useState<string | null>(null);
   useEffect(() => {
     setValue(line.discount_kind === "percent" ? line.discount_value : "");
+    setPending(null);
   }, [line.discount_kind, line.discount_value]);
+  const commit = (trimmed: string) => onLineDiscount(line.id, trimmed ? "percent" : "", trimmed || "0");
   return (
     <label className="ml-2 inline-flex items-center gap-1 align-middle">
       <span className="sr-only">{t.lineDiscount}</span>
@@ -1054,15 +1058,38 @@ function LineDiscount({ line, onLineDiscount }: { line: Line; onLineDiscount: (i
         value={value}
         placeholder="%"
         aria-label={`${t.lineDiscount} ${line.name}`}
-        onChange={(event) => setValue(event.target.value)}
+        onChange={(event) => {
+          setValue(event.target.value);
+          setPending(null);
+        }}
         onBlur={() => {
-          const trimmed = value.trim();
+          if (pending) return;
+          const trimmed = clampDiscount("percent", value, 0);
+          if (trimmed !== value.trim()) setValue(trimmed);
           const current = line.discount_kind === "percent" ? line.discount_value : "";
           if (trimmed === current) return;
-          onLineDiscount(line.id, trimmed ? "percent" : "", trimmed || "0");
+          if (trimmed && isBigDiscount("percent", trimmed, 0)) {
+            setPending(trimmed);
+            return;
+          }
+          commit(trimmed);
         }}
         className="h-8 w-14 rounded-lg border border-ink/15 bg-white px-2 text-[16px] tabular text-ink outline-none"
       />
+      {pending ? (
+        <DiscountConfirm
+          kind="percent"
+          value={pending}
+          onApply={() => {
+            commit(pending);
+            setPending(null);
+          }}
+          onCancel={() => {
+            setPending(null);
+            setValue(line.discount_kind === "percent" ? line.discount_value : "");
+          }}
+        />
+      ) : null}
     </label>
   );
 }

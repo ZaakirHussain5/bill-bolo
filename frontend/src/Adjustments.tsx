@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLang } from "./i18n";
 import { INDIAN_STATES } from "./states";
 import type { Bill } from "./types";
+import { DiscountConfirm, clampDiscount, isBigDiscount } from "./DiscountConfirm";
 
 export function Adjustments({
   bill,
@@ -20,20 +21,39 @@ export function Adjustments({
   const [kind, setKind] = useState(bill.discount_kind || "percent");
   const [value, setValue] = useState(bill.discount_kind ? bill.discount_value : "");
   const [shop, setShop] = useState(bill.shop_state || "");
+  // A big discount waits here until the shopkeeper taps Apply.
+  const [pending, setPending] = useState<{ kind: string; value: string } | null>(null);
 
   useEffect(() => {
     setKind(bill.discount_kind || "percent");
     setValue(bill.discount_kind ? bill.discount_value : "");
     setShop(bill.shop_state || "");
+    setPending(null);
   }, [bill.id, bill.discount_kind, bill.discount_value, bill.shop_state]);
 
-  async function saveDiscount(nextKind: string, nextValue: string) {
-    const trimmed = nextValue.trim();
-    if (!trimmed) {
+  const subtotal = Number(bill.subtotal) || 0;
+
+  async function saveDiscount(nextKind: string, nextValue: string, confirmed = false) {
+    const trimmed = clampDiscount(nextKind, nextValue, subtotal);
+    if (trimmed !== nextValue.trim()) setValue(trimmed);
+    if (!trimmed || Number(trimmed) === 0) {
+      setPending(null);
       await onSave({ discount_kind: "", discount_value: "0" });
       return;
     }
+    const current = bill.discount_kind === nextKind ? String(Number(bill.discount_value)) : "";
+    if (!confirmed && String(Number(trimmed)) !== current && isBigDiscount(nextKind, trimmed, subtotal)) {
+      setPending({ kind: nextKind, value: trimmed });
+      return;
+    }
+    setPending(null);
     await onSave({ discount_kind: nextKind, discount_value: trimmed });
+  }
+
+  function cancelPending() {
+    setPending(null);
+    setKind(bill.discount_kind || "percent");
+    setValue(bill.discount_kind ? bill.discount_value : "");
   }
 
   return (
@@ -67,14 +87,27 @@ export function Adjustments({
             placeholder={kind === "flat" ? "₹" : "%"}
             aria-label={t.discount}
             data-testid="discount-value"
-            onChange={(event) => setValue(event.target.value)}
-            onBlur={() => void saveDiscount(kind, value)}
+            onChange={(event) => {
+              setValue(event.target.value);
+              setPending(null);
+            }}
+            onBlur={() => {
+              if (!pending) void saveDiscount(kind, value);
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter") void saveDiscount(kind, value);
             }}
             className="h-11 w-24 rounded-xl border border-ink/15 bg-white px-3 text-[16px] tabular outline-none focus:border-marigold"
           />
         </div>
+        {pending ? (
+          <DiscountConfirm
+            kind={pending.kind}
+            value={pending.value}
+            onApply={() => void saveDiscount(pending.kind, pending.value, true)}
+            onCancel={cancelPending}
+          />
+        ) : null}
       </div>
       <div className="grid grid-cols-2 gap-1 rounded-full bg-cream p-1" role="group" aria-label={t.gstMode}>
         {(

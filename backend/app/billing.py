@@ -20,6 +20,7 @@ from app.gst import D, money_str, price_bill, qty_str, rupee_speech
 from app.matcher import find_bill_line, match_item, salvage_phrase
 from app.models import Bill, BillLine, Item, Setting
 from app.parser import canonical_unit, convert_qty
+from app import guardrails
 
 # A rate said aloud must be a believable rupee figure.
 MAX_VOICE_RATE = Decimal("100000")
@@ -179,7 +180,183 @@ def _set_qty(line: BillLine, item: Item, qty: Decimal, unit: str | None, heard: 
         line.heard = heard
 
 
-def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = None) -> dict:
+def apply_parsed(
+    db: Session, bill: Bill, parsed: dict, context: dict | None = None, text: str | None = None
+) -> dict:
+    # Guardrails: an answer to "big discount?" / "500 kilo atta?" from the last reply.
+    if context and context.get("kind") in {"confirm_discount", "confirm_qty"} and text is not None:
+        answer = guardrails.yes_no(text)
+        if answer is not None:
+            return _answer_confirm(db, bill, context, answer)
+    screened, guard_effects, held = _screen_quantities(db, bill, parsed)
+    result = _apply_parsed(db, bill, screened, context)
+    if guard_effects or held:
+        effects = result["effects"]
+        # "Sorry, I didn't catch an item" is wrong when the guardrail already answered.
+        effects[:] = [e for e in effects if not (e["type"] == "clarify" and e.get("kind") == "no_item")]
+        effects.extend(guard_effects)
+        if held:
+            first = held[0]
+            effects.append(
+                _confirm_effect(
+                    "confirm_qty",
+                    guardrails.confirm_qty_question(first["qty"], first["unit"], first["label"]),
+                    entries=held,
+                    action=screened.get("action") or "add",
+                    replace=list(screened.get("replace") or []),
+                    **({"discount": screened["discount"]} if screened.get("discount") else {}),
+                )
+            )
+        db.flush()
+        result["speech"] = _speech(result["action"], effects, result["bill"])
+    return result
+
+
+def _screen_quantities(db: Session, bill: Bill, parsed: dict) -> tuple[dict, list[dict], list[dict]]:
+    """Take negative, zero and huge quantities out before the bill changes.
+
+    Negative: refused. Zero: removes the item if it is on the bill, else asks.
+    Huge: held back for a yes/no question.
+    """
+    action = parsed.get("action") or "add"
+    items = parsed.get("items") or []
+    if action not in {"add", "update", "remove"} or not items:
+        return parsed, [], []
+
+    catalogue = active_items(db)
+    by_id = items_by_id(db)
+    kept: list[dict] = []
+    effects: list[dict] = []
+    held: list[dict] = []
+    for raw in items:
+        entry = dict(raw)
+        flag = None if entry.get("_confirmed") else guardrails.entry_qty_flag(entry)
+        name = entry.get("name") or ""
+        if flag == "zero":
+            name = guardrails.strip_zero_word(name)
+            entry["name"] = name
+        if flag == "negative":
+            effects.append({"type": "qty_negative", "name": name, "speech": t("qty_negative")})
+            continue
+        if action == "remove" and flag != "zero":
+            kept.append(entry)
+            continue
+        found = None
+        if entry.get("item_id") and entry["item_id"] in by_id:
+            found = by_id[entry["item_id"]]
+        elif name:
+            match = match_item(name, catalogue)
+            if match.status == "match":
+                found = match.item
+        if flag == "zero":
+            line = find_bill_line(name, list(bill.lines), by_id) if name else None
+            if line is None and not name and action == "update":
+                line = bill.lines[-1] if bill.lines else None
+            if line is not None:
+                effects.append({"type": "removed", "name": line.name, "heard": entry.get("heard") or name, "line_id": line.id})
+                bill.lines.remove(line)
+                db.delete(line)
+            else:
+                label = found.name if found is not None else _display_name(name or "")
+                effects.append({"type": "qty_zero", "name": label, "speech": t("qty_zero_none", name=label)})
+            continue
+        if entry.get("_confirmed"):
+            kept.append(entry)
+            continue
+        if not name and action == "update":
+            line = bill.lines[-1] if bill.lines else None
+            base_unit = line.unit if line is not None else None
+            label = line.name if line is not None else ""
+        else:
+            base_unit = found.unit if found is not None else None
+            label = found.name if found is not None else _display_name(name)
+        # "100000 ka atta": rupees' worth of a loose item becomes a quantity, so check that quantity too.
+        priced_qty = None
+        if found is not None and _has_price(entry):
+            price = voice_price(entry, found.unit, D(found.price))
+            if not price["bad"] and price["qty"] is not None:
+                priced_qty = price["qty"]
+        if action == "add" and not entry.get("qty_given", True) and not entry.get("unit") and priced_qty is None:
+            kept.append(entry)  # bare name (or a rate only): the usual flow follows
+            continue
+        if priced_qty is not None:
+            qty, unit = priced_qty, canonical_unit(found.unit) or found.unit
+        else:
+            qty, unit = guardrails.entry_in_unit(entry, base_unit)
+        if qty > guardrails.max_qty(unit):
+            effects.append(
+                {
+                    "type": "qty_too_big",
+                    "name": label,
+                    "speech": t("qty_too_big", max=guardrails._num(guardrails.max_qty(unit)), unit=unit_word(unit)).replace("  ", " "),
+                }
+            )
+            continue
+        if guardrails.is_huge(qty, unit):
+            held.append(
+                {
+                    "entry": {k: (str(v) if isinstance(v, Decimal) else v) for k, v in entry.items()},
+                    "qty": qty_str(qty),
+                    "unit": unit,
+                    "label": label,
+                }
+            )
+            continue
+        kept.append(entry)
+    if len(kept) == len(items):
+        return parsed, effects, held
+    screened = dict(parsed)
+    screened["items"] = kept
+    return screened, effects, held
+
+
+def _confirm_effect(kind: str, question: str, **context) -> dict:
+    return {"type": "clarify", "kind": kind, "question": question, "context": {"kind": kind, **context}}
+
+
+def _bill_subtotal(bill: Bill) -> Decimal:
+    return D(_totals(bill)["subtotal"])
+
+
+def _answer_confirm(db: Session, bill: Bill, context: dict, answer: str) -> dict:
+    kind = context.get("kind")
+    effects: list[dict] = []
+    if kind == "confirm_discount":
+        d_kind = str(context.get("discount_kind") or "")
+        d_value = str(context.get("discount_value") or "0")
+        if answer == "yes":
+            try:
+                d_kind, d_value = normalize_discount(d_kind, d_value)
+            except ValueError as exc:
+                effects.append({"type": "discount_error", "speech": str(exc)})
+            else:
+                d_kind, d_value = _cap_flat(bill, d_kind, d_value)
+                bill.discount_kind = d_kind
+                bill.discount_value = d_value
+                effects.append({"type": "discount", "speech": _discount_speech(d_kind, d_value), "kind": d_kind, "value": d_value})
+        else:
+            effects.append({"type": "declined", "speech": t("discount_not_applied")})
+        db.flush()
+        return {"bill": bill, "effects": effects, "speech": _speech("confirm", effects, bill), "action": "confirm"}
+    # confirm_qty
+    pending = [dict(row) for row in (context.get("entries") or [])]
+    action = str(context.get("action") or "add")
+    if answer == "no":
+        for row in pending:
+            effects.append({"type": "declined", "speech": t("qty_not_added", name=row.get("label") or row.get("name") or "")})
+        return {"bill": bill, "effects": effects, "speech": _speech("confirm", effects, bill), "action": "confirm"}
+    confirmed = {"action": action, "items": [], "replace": list(context.get("replace") or [])}
+    for row in pending:
+        entry = dict(row.get("entry") or {})
+        entry["qty"] = D(str(entry.get("qty") or "1"))
+        entry["_confirmed"] = True
+        confirmed["items"].append(entry)
+    if context.get("discount"):
+        confirmed["discount"] = context["discount"]
+    return _apply_parsed(db, bill, confirmed, None)
+
+
+def _apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = None) -> dict:
     action = parsed.get("action") or "add"
     items = [dict(entry) for entry in (parsed.get("items") or [])]
     # One catalogue query instead of two (active list + id map); same order as active_items.
@@ -230,6 +407,11 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
             speech = str(exc)
             effects.append({"type": "discount_error", "speech": speech})
             return {"bill": bill, "effects": effects, "speech": speech, "action": action}
+        verdict = _discount_gate(bill, kind, value)
+        if verdict is not None:
+            effects.append(verdict)
+            return {"bill": bill, "effects": effects, "speech": _speech(action, effects, bill), "action": action}
+        kind, value = _cap_flat(bill, kind, value)
         bill.discount_kind = kind
         bill.discount_value = value
         db.flush()
@@ -355,13 +537,42 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
         except ValueError as exc:
             effects.append({"type": "discount_error", "speech": str(exc)})
         else:
-            bill.discount_kind = kind
-            bill.discount_value = value
-            effects.append({"type": "discount", "speech": _discount_speech(kind, value), "kind": kind, "value": value})
+            verdict = _discount_gate(bill, kind, value)
+            if verdict is not None:
+                effects.append(verdict)
+            else:
+                kind, value = _cap_flat(bill, kind, value)
+                bill.discount_kind = kind
+                bill.discount_value = value
+                effects.append({"type": "discount", "speech": _discount_speech(kind, value), "kind": kind, "value": value})
     if not [effect for effect in effects if effect["type"] != "long_input"] and action == "add":
         effects.append(_clarify("no_item", t("ask_items")))
     db.flush()
     return {"bill": bill, "effects": effects, "speech": _speech(action, effects, bill), "action": action}
+
+
+def _cap_flat(bill: Bill, kind: str, value: str) -> tuple[str, str]:
+    """A flat discount is never stored above the bill's subtotal."""
+    if kind == "flat":
+        subtotal = _bill_subtotal(bill)
+        if subtotal > 0 and D(value) > subtotal:
+            return "flat", money_str(subtotal)
+    return kind, value
+
+
+def _discount_gate(bill: Bill, kind: str, value: str) -> dict | None:
+    """None when the discount can go on now; otherwise a confirm question."""
+    if kind not in {"percent", "flat"}:
+        return None
+    subtotal = _bill_subtotal(bill)
+    if guardrails.discount_is_big(kind, value, subtotal):
+        return _confirm_effect(
+            "confirm_discount",
+            guardrails.confirm_discount_question(kind, value),
+            discount_kind=kind,
+            discount_value=value,
+        )
+    return None
 
 
 def _spoken_number(value: str) -> str:
@@ -412,6 +623,11 @@ def _clarify_text(effect: dict, lang: str) -> str:
         return t(_qty_key(ctx.get("unit")), lang, name=name)
     if kind == "no_item":
         return t("ask_items", lang)
+    if kind == "confirm_discount":
+        return guardrails.confirm_discount_question(str(ctx.get("discount_kind") or ""), str(ctx.get("discount_value") or "0"), lang)
+    if kind == "confirm_qty":
+        first = (ctx.get("entries") or [{}])[0]
+        return guardrails.confirm_qty_question(str(first.get("qty") or ""), first.get("unit"), str(first.get("label") or ""), lang)
     return str(effect.get("question") or t("didnt_get", lang))
 
 
@@ -578,7 +794,6 @@ def _add_or_ask(
         return
     if entry.get("item_id") and by_id and entry["item_id"] in by_id:
         from app.matcher import Match
-
         found = Match(status="match", item=by_id[entry["item_id"]], candidates=[by_id[entry["item_id"]]], score=100.0)
     else:
         found = match_item(entry["name"], catalogue)
@@ -798,6 +1013,7 @@ def _speech(action: str, effects: list[dict], bill: Bill, lang: str | None = Non
     not_found = [effect for effect in effects if effect["type"] == "not_found"]
     rated = [effect for effect in effects if effect.get("rate") or effect["type"] == "rate_set"]
     parts: list[str] = []
+    guard_parts = [effect["speech"] for effect in effects if effect["type"] in _GUARD_SPEECH and effect.get("speech")]
     if action == "update" and len(updated) == 1 and not ambiguous:
         row = updated[0]
         parts.append(t("updated", lang, name=row["name"], qty=row["qty"]))
@@ -821,11 +1037,12 @@ def _speech(action: str, effects: list[dict], bill: Bill, lang: str | None = Non
         if effect["type"] == "discount":
             parts.append(_discount_speech(effect.get("kind") or "", effect.get("value") or "0", lang))
         elif effect["type"] == "discount_error":
-            parts.append(t("bad_discount", lang))
+            parts.append(_retell(effect.get("speech") or "", lang) if effect.get("speech") and effect["speech"] != t("bad_discount") else t("bad_discount", lang))
     if ambiguous:
         parts.append(t("which", lang))
     elif clarify:
         parts.append(_clarify_text(clarify[0], lang))
+    parts.extend(guard_parts)
     if not parts:
         return t("didnt_get", lang)
     return _sentences(parts, lang)
@@ -863,9 +1080,14 @@ def _long_summary(effects: list[dict], bill: Bill, lang: str) -> str:
     unknown = [effect for effect in effects if effect["type"] == "unknown"]
     if unknown:
         parts.append(t("added_unknown", lang, name=unknown[0]["name"][:40]))
+    # Guardrail replies (negative, zero, too big) still get said in a long rant.
+    parts.extend(effect["speech"] for effect in effects if effect["type"] in _GUARD_SPEECH and effect.get("speech"))
     if not parts:
         return t("ask_items", lang)
     return _sentences(parts, lang)
+
+
+_GUARD_SPEECH = {"qty_negative", "qty_zero", "qty_too_big", "declined"}
 
 
 def _sentences(parts: list[str], lang: str) -> str:
