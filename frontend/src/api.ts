@@ -10,6 +10,7 @@ import type {
   AskAnswer,
   ReportPayload,
   ReportPreset,
+  WhatsAppOrder,
   WhatsAppOrdersResponse,
 } from "./types";
 
@@ -48,6 +49,11 @@ function json(method: string, body: unknown): RequestInit {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
+}
+
+/** Meta message ids can hold "/" or "+"; the server reads the id as a path. */
+function waPath(id: string): string {
+  return "/api/whatsapp/orders/" + id.split("/").map(encodeURIComponent).join("/");
 }
 
 export const api = {
@@ -98,6 +104,17 @@ export const api = {
   archiveItem: (id: number) => send<{ ok: boolean }>(`/api/catalogue/${id}`, { method: "DELETE" }),
   customers: (q = "") => send<CustomerRecord[]>(`/api/customers${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`),
   whatsappOrders: () => send<WhatsAppOrdersResponse>("/api/whatsapp/orders?limit=30", { cache: "no-store" }),
+  waEditLine: (id: string, index: number, body: { qty?: string; unit?: string; unit_price?: string; gst_rate?: string }) =>
+    send<{ order: WhatsAppOrder }>(`${waPath(id)}/lines/${index}`, json("PATCH", body)),
+  waRemoveLine: (id: string, index: number) => send<{ order: WhatsAppOrder }>(`${waPath(id)}/lines/${index}`, { method: "DELETE" }),
+  waAddLine: (id: string, itemId: number, qty?: string) =>
+    send<{ order: WhatsAppOrder }>(`${waPath(id)}/lines`, json("POST", { item_id: itemId, qty })),
+  waChoose: (id: string, index: number, itemId: number) =>
+    send<{ order: WhatsAppOrder }>(`${waPath(id)}/choices/${index}`, json("POST", { item_id: itemId })),
+  waDropChoice: (id: string, index: number) => send<{ order: WhatsAppOrder }>(`${waPath(id)}/choices/${index}`, { method: "DELETE" }),
+  waFinish: (id: string) => send<{ order: WhatsAppOrder }>(`${waPath(id)}/finish`, { method: "POST" }),
+  waDiscard: (id: string) => send<{ ok: boolean; id: string }>(`${waPath(id)}/discard`, { method: "POST" }),
+  waPdfUrl: (id: string) => `${waPath(id)}/pdf`,
   reports: (preset: ReportPreset) => send<ReportPayload>(`/api/reports?preset=${preset}`),
   askReport: (question: string, preset: ReportPreset) =>
     send<AskAnswer>("/api/reports/ask", json("POST", { question, preset })),

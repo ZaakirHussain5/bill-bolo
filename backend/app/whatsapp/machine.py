@@ -54,6 +54,8 @@ class Outcome:
     bill_number: int | None = None
     # Set when a bill was priced: what the orders view shows. No transcript in here.
     order: dict | None = None
+    # Everything needed to rebuild this bill's PDF later. Kept apart from order.
+    bill: dict | None = None
 
 
 def new_conversation(phone: str, lang: str) -> dict:
@@ -412,12 +414,39 @@ def _finish(conv: dict, lang: str, next_number) -> Outcome:
     discount_kind = conv.get("discount_kind") or ""
     discount_value = str(conv.get("discount_value") or "0")
     gst_mode = conv.get("gst_mode") or "inclusive"
-    layout = _load_layout()
     _reset(conv)
     conv["created_at"] = created
     if not priced:
         return Outcome([Outgoing("text", copy.could_not(lang))])
     number = int(next_number())
+    return bill_outcome(
+        priced,
+        unpriced=unpriced,
+        created=created,
+        customer=customer,
+        discount_kind=discount_kind,
+        discount_value=discount_value,
+        gst_mode=gst_mode,
+        lang=lang,
+        number=number,
+    )
+
+
+def bill_outcome(
+    priced: list[dict],
+    *,
+    unpriced: list[str],
+    created: str,
+    customer: dict,
+    discount_kind: str,
+    discount_value: str,
+    gst_mode: str,
+    lang: str,
+    number: int,
+    layout: dict | None = None,
+) -> Outcome:
+    """The finished bill: summary text, PDF and the order row. Shared by the chat and the orders editor."""
+    layout = layout if layout is not None else _load_layout()
     view = price_lines(
         priced,
         customer=customer,
@@ -457,6 +486,18 @@ def _finish(conv: dict, lang: str, next_number) -> Outcome:
         "total": money_str(payable),
         "customer_name": (customer.get("name") or "").strip(),
     }
+    bill = {
+        "number": number,
+        "created": created,
+        "lines": [dict(line) for line in priced],
+        "unpriced": list(unpriced),
+        "customer": dict(customer),
+        "discount_kind": discount_kind,
+        "discount_value": discount_value,
+        "gst_mode": gst_mode,
+        "lang": lang,
+        "summary": text,
+    }
     return Outcome(
         [
             Outgoing("text", text),
@@ -469,6 +510,7 @@ def _finish(conv: dict, lang: str, next_number) -> Outcome:
         ],
         bill_number=number,
         order=order,
+        bill=bill,
     )
 
 
