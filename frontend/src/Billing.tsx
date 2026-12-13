@@ -447,7 +447,7 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
   const status = working ? t.processing : voice.active ? t.listeningNow : t.tapToTalk;
 
   return (
-    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pb-28 pt-1 md:overflow-hidden md:px-6 md:pb-[84px] lg:px-8" data-testid="billing-screen">
+    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pb-28 pt-1 md:overflow-hidden md:px-6 md:pb-32 lg:px-8" data-testid="billing-screen">
       <p className="sr-only" data-testid="voice-status" aria-live="polite">
         {status}
       </p>
@@ -499,12 +499,12 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
         />
       ) : null}
 
-      <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] md:grid-rows-[auto_minmax(0,1fr)] md:items-stretch md:gap-4 md:overflow-hidden">
-        <div className="flex min-w-0 max-w-full flex-col gap-3 md:col-start-1 md:row-start-1 md:min-h-0">
+      <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] md:items-stretch md:gap-4 md:overflow-hidden">
+        <div className="flex min-w-0 max-w-full flex-col gap-3 md:min-h-0 md:overflow-hidden">
           <CustomerBar bill={shown} onSave={saveCustomer} onError={onError} bindFocus={(control) => { customerRef.current = control; }} />
           <BillingCatalogue items={catalogue} flashId={flashItem} onAdd={(item, qty) => void addCatalogueItem(item, qty)} onDragChange={setDragOver} />
         </div>
-        <div className="flex min-w-0 max-w-full flex-col gap-3 md:col-start-2 md:row-span-2 md:row-start-1 md:min-h-0 md:overflow-hidden">
+        <div className="flex min-w-0 max-w-full flex-col gap-3 md:min-h-0 md:overflow-hidden">
         <BillCard
           bill={shown}
           offline={!draft.online}
@@ -520,7 +520,8 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           onError={onError}
         />
         </div>
-        <div className="min-w-0 max-w-full md:col-start-1 md:row-start-2 md:min-h-0 md:overflow-y-auto">
+      </div>
+
         <BillDetails
           bill={shown}
           offline={!draft.online}
@@ -540,9 +541,6 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
             onShare={onShare}
           />
         </BillDetails>
-        </div>
-      </div>
-
 
       {toast ? (
         <div
@@ -730,12 +728,12 @@ function BillDetails({
       data-testid="bill-details"
     >
       {count > 0 ? (
-        <div className="text-[13px] text-ink-soft">
-          <div className="min-w-0 md:flex-1 [&>[data-testid=adjustments]]:mt-0 [&>[data-testid=adjustments]]:border-t-0 [&>[data-testid=adjustments]]:pt-0 md:[&>[data-testid=adjustments]]:grid md:[&>[data-testid=adjustments]]:grid-cols-2 md:[&>[data-testid=adjustments]]:items-end md:[&>[data-testid=adjustments]]:gap-x-3 md:[&>[data-testid=adjustments]]:gap-y-2 md:[&>[data-testid=adjustments]]:space-y-0">
+        <div className="text-[13px] text-ink-soft md:flex md:items-start md:gap-5">
+          <div className="min-w-0 md:flex-1 [&>[data-testid=adjustments]]:mt-0 [&>[data-testid=adjustments]]:border-t-0 [&>[data-testid=adjustments]]:pt-0 md:[&>[data-testid=adjustments]]:flex md:[&>[data-testid=adjustments]]:flex-wrap md:[&>[data-testid=adjustments]]:items-end md:[&>[data-testid=adjustments]]:gap-3 md:[&>[data-testid=adjustments]]:space-y-0 md:[&>[data-testid=adjustments]>*]:shrink-0 md:[&>[data-testid=adjustments]>div:first-child]:w-[300px] md:[&>[data-testid=adjustments]>label]:w-[220px]">
             <Adjustments bill={bill} onSave={onAdjust} />
           </div>
-          <div className="mt-3 flex items-start justify-between gap-4 border-t border-dashed border-ink/15 pt-3 md:mt-2 md:items-center md:pt-2">
-            <div className="space-y-1 md:flex md:flex-wrap md:gap-x-4 md:gap-y-0.5 md:space-y-0">
+          <div className="mt-3 flex items-start justify-between gap-4 border-t border-dashed border-ink/15 pt-3 md:mt-0 md:w-[250px] md:shrink-0 md:border-l md:border-t-0 md:border-ink/10 md:pl-5 md:pt-0">
+            <div className="space-y-1">
               {offline ? <p>{t.taxWhenOnline}</p> : null}
               <Row label={t.subtotal} value={rupee(bill.subtotal, true)} />
               <Row label={t.discount} value={rupee(bill.discount_total, true)} />
@@ -748,9 +746,9 @@ function BillDetails({
                 </>
               )}
             </div>
-            <div className="text-right md:flex md:items-baseline md:gap-2">
+            <div className="text-right">
               <p className="whitespace-nowrap text-[12px]">{t.grandTotal}</p>
-              <p className="text-[22px] font-semibold tabular text-ink md:text-[18px]">{rupee(payable)}</p>
+              <p className="text-[22px] font-semibold tabular text-ink">{rupee(payable)}</p>
             </div>
           </div>
         </div>
@@ -762,8 +760,8 @@ function BillDetails({
         </p>
       ) : null}
 
-      <div className="md:mt-2 md:flex md:items-center md:gap-3 md:border-t md:border-dashed md:border-ink/15 md:pt-2">
-      <button type="button" onClick={onToggleTyping} className="mt-2 shrink-0 md:mt-1 text-[13px] font-medium text-ink-soft underline decoration-ink/20 underline-offset-4" data-testid="type-toggle">
+      <div className="md:mt-3 md:flex md:items-center md:gap-4 md:border-t md:border-dashed md:border-ink/15 md:pt-3">
+      <button type="button" onClick={onToggleTyping} className="mt-2 shrink-0 text-[13px] font-medium text-ink-soft underline decoration-ink/20 underline-offset-4" data-testid="type-toggle">
         {typing ? t.hideTyping : t.typeInstead}
       </button>
       {typing ? (
@@ -788,7 +786,7 @@ function BillDetails({
           </button>
         </form>
       ) : null}
-      {children ? <div className="mt-3 border-t border-dashed border-ink/15 pt-3 md:mt-0 md:min-w-0 md:flex-1 md:border-t-0 md:pt-0">{children}</div> : null}
+      {children ? <div className="mt-3 border-t border-dashed border-ink/15 pt-3 md:ml-auto md:mt-0 md:w-[560px] md:shrink-0 md:border-t-0 md:pt-0">{children}</div> : null}
       </div>
     </section>
   );

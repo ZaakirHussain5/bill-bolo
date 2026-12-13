@@ -179,7 +179,7 @@ export function BillingCatalogue({
   }
 
   return (
-    <section className="group/cat min-w-0 max-w-full shrink-0 rounded-[28px] bg-white p-3 shadow-paper md:p-3.5" data-testid="billing-catalogue">
+    <section className="group/cat min-w-0 max-w-full rounded-[28px] bg-white p-4 shadow-paper md:flex md:min-h-0 md:flex-1 md:flex-col md:p-5" data-testid="billing-catalogue">
       <div className="flex h-10 min-w-0 items-center gap-2">
         <h2
           className={`shrink-0 pl-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-soft transition-opacity ${searchExpanded ? "hidden sm:block" : ""}`}
@@ -258,7 +258,7 @@ export function BillingCatalogue({
         ))}
       </div>
 
-      <div className="relative mt-2 min-w-0">
+      <div className="relative mt-3 min-w-0 md:flex md:min-h-0 md:flex-1 md:flex-col md:justify-center">
         <ul
           ref={stripRef}
           onScroll={updateEdges}
@@ -334,28 +334,31 @@ export function BillingCatalogue({
             </li>
           ) : null}
         </ul>
-        {edges.left ? (
-          <button
-            type="button"
-            onClick={() => scrollByCards(-1)}
-            aria-label="Scroll left"
-            className="absolute -left-2 top-1/2 hidden h-9 w-9 -translate-y-1/2 place-items-center rounded-full bg-white text-ink shadow-paper ring-1 ring-ink/10 transition md:grid md:opacity-0 md:group-hover/cat:opacity-100"
-            data-testid="catalogue-prev"
-          >
-            <ChevronIcon dir="left" />
-          </button>
-        ) : null}
-        {edges.right ? (
-          <button
-            type="button"
-            onClick={() => scrollByCards(1)}
-            aria-label="Scroll right"
-            className="absolute -right-2 top-1/2 hidden h-9 w-9 -translate-y-1/2 place-items-center rounded-full bg-white text-ink shadow-paper ring-1 ring-ink/10 transition md:grid md:opacity-0 md:group-hover/cat:opacity-100"
-            data-testid="catalogue-next"
-          >
-            <ChevronIcon dir="right" />
-          </button>
-        ) : null}
+        <button
+          type="button"
+          onClick={() => scrollByCards(-1)}
+          disabled={!edges.left}
+          aria-label="Scroll left"
+          className={`absolute left-1 top-1/2 hidden h-9 w-9 -translate-y-1/2 place-items-center rounded-full bg-white/95 text-ink shadow-paper ring-1 ring-ink/10 backdrop-blur transition md:group-hover/cat:opacity-100 ${
+            edges.left ? "md:grid md:opacity-0" : "md:grid md:opacity-0 md:group-hover/cat:opacity-40"
+          } ${edges.left || edges.right ? "" : "md:hidden"}`}
+          data-testid="catalogue-prev"
+        >
+          <ChevronIcon dir="left" />
+        </button>
+        <button
+          type="button"
+          onClick={() => scrollByCards(1)}
+          disabled={!edges.right}
+          aria-label="Scroll right"
+          className={`absolute right-1 top-1/2 hidden h-9 w-9 -translate-y-1/2 place-items-center rounded-full bg-white/95 text-ink shadow-paper ring-1 ring-ink/10 backdrop-blur transition md:group-hover/cat:opacity-100 ${
+            edges.right ? "md:grid md:opacity-0" : "md:grid md:opacity-0 md:group-hover/cat:opacity-40"
+          } ${edges.left || edges.right ? "" : "md:hidden"}`}
+          data-testid="catalogue-next"
+        >
+          <ChevronIcon dir="right" />
+        </button>
+        {edges.left ? <div className="pointer-events-none absolute inset-y-0 left-0 hidden w-10 bg-gradient-to-r from-white to-transparent md:block" aria-hidden /> : null}
         {edges.right ? <div className="pointer-events-none absolute inset-y-0 right-0 hidden w-10 bg-gradient-to-l from-white to-transparent md:block" aria-hidden /> : null}
       </div>
 
