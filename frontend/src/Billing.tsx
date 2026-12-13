@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { Adjustments } from "./Adjustments";
 import { BillingCatalogue } from "./BillingCatalogue";
@@ -450,8 +450,6 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       <p className="sr-only" data-testid="voice-status" aria-live="polite">
         {status}
       </p>
-      <CustomerBar bill={shown} onSave={saveCustomer} onError={onError} bindFocus={(control) => { customerRef.current = control; }} />
-
       {pending?.type === "ambiguous" ? (
         <div className="rounded-[24px] border border-marigold/50 bg-[#FFF8EC] p-3" data-testid="disambiguation">
           <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#C47E12]">{t.whichOne}</p>
@@ -501,7 +499,10 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
       ) : null}
 
       <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] md:items-stretch md:gap-4 md:overflow-hidden">
-        <BillingCatalogue items={catalogue} flashId={flashItem} onAdd={(item, qty) => void addCatalogueItem(item, qty)} onDragChange={setDragOver} />
+        <div className="flex min-w-0 max-w-full flex-col gap-3 md:min-h-0 md:overflow-hidden">
+          <CustomerBar bill={shown} onSave={saveCustomer} onError={onError} bindFocus={(control) => { customerRef.current = control; }} />
+          <BillingCatalogue items={catalogue} flashId={flashItem} onAdd={(item, qty) => void addCatalogueItem(item, qty)} onDragChange={setDragOver} />
+        </div>
         <div className="flex min-w-0 max-w-full flex-col gap-3 md:min-h-0 md:overflow-hidden">
         <BillCard
           bill={shown}
@@ -513,25 +514,32 @@ export function Billing({ bill, config, pending, onBill, onPending, onShare, onE
           onQty={changeQty}
           onPrice={changePrice}
           onLineDiscount={lineDiscount}
-          onAdjust={saveAdjust}
           onNewBill={onNewBill}
           onBill={onBill}
           onError={onError}
+        />
+        </div>
+      </div>
+
+        <BillDetails
+          bill={shown}
+          offline={!draft.online}
+          payable={shown.payable_rupees}
+          onAdjust={saveAdjust}
           typing={typing}
           text={text}
           busy={busy}
           onText={setText}
           onToggleTyping={() => setTyping((open) => !open)}
           onSubmit={() => void submit(text)}
-        />
-        <BillActions
-          bill={shown}
-          onSave={() => showToast({ id: Date.now(), text: draft.online ? t.savedBill : t.savedOnDevice })}
-          onWhatsApp={() => shareWhatsApp(shown)}
-          onShare={onShare}
-        />
-        </div>
-      </div>
+        >
+          <BillActions
+            bill={shown}
+            onSave={() => showToast({ id: Date.now(), text: draft.online ? t.savedBill : t.savedOnDevice })}
+            onWhatsApp={() => shareWhatsApp(shown)}
+            onShare={onShare}
+          />
+        </BillDetails>
 
       {toast ? (
         <div
@@ -561,16 +569,9 @@ function BillCard({
   onQty,
   onPrice,
   onLineDiscount,
-  onAdjust,
   onNewBill,
   onBill,
   onError,
-  typing,
-  text,
-  busy,
-  onText,
-  onToggleTyping,
-  onSubmit,
 }: {
   bill: Bill;
   offline: boolean;
@@ -581,16 +582,9 @@ function BillCard({
   onQty: (id: number, qty: string) => void;
   onPrice: (id: number, price: string) => void;
   onLineDiscount: (id: number, kind: string, value: string) => void;
-  onAdjust: (patch: Parameters<typeof api.setAdjustments>[0]) => Promise<void>;
   onNewBill: () => void;
   onBill: (bill: Bill) => void;
   onError: (message: string) => void;
-  typing: boolean;
-  text: string;
-  busy: boolean;
-  onText: (value: string) => void;
-  onToggleTyping: () => void;
-  onSubmit: () => void;
 }) {
   const { t } = useLang();
   const count = bill.lines.length;
@@ -599,93 +593,145 @@ function BillCard({
   const extra = Math.round(preview.extras.reduce((sum, spot) => sum + spot.qty * Number(spot.price), 0));
   const payable = bill.payable_rupees + extra;
   return (
-    <section className={`min-w-0 max-w-full rounded-[28px] bg-white p-4 shadow-paper md:min-h-0 md:flex-1 md:overflow-y-auto md:p-5 ${dragOver ? "ring-2 ring-marigold" : ""}`} data-drop="bill">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-[11px] font-semibold tracking-[0.16em] text-ink-soft">{t.total}</p>
+    <>
+      <section
+        className="flex min-w-0 max-w-full shrink-0 items-center justify-between gap-3 rounded-[28px] bg-white px-4 py-3 shadow-paper md:px-5"
+        data-testid="bill-header"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="text-[15px] font-semibold text-ink">Bill #{bill.id}</p>
+          {offline ? (
+            <p className="inline-block rounded-full bg-[#F8E3C0] px-3 py-1 text-[12px] font-semibold" data-testid="offline-badge">
+              {t.offlineSaved}
+            </p>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          onClick={onNewBill}
+          className="h-9 shrink-0 rounded-full border border-ink/10 px-3 text-[13px] font-semibold"
+          data-testid="new-bill"
+        >
+          {t.newBillPlus}
+        </button>
+      </section>
+
+      <section
+        className={`flex min-w-0 max-w-full flex-col rounded-[28px] bg-white shadow-paper md:min-h-[140px] md:flex-1 md:overflow-hidden ${dragOver ? "ring-2 ring-marigold" : ""}`}
+        data-drop="bill"
+        data-testid="bill-items"
+      >
+        <div className="p-4 md:min-h-0 md:flex-1 md:overflow-y-auto md:p-5">
+          {blocked ? <p className="mb-2 text-[12px] font-medium text-[#B3261E]">{t.unpricedNote(bill.missing_rates)}</p> : null}
+      <div data-testid="bill-lines">
+          {count === 0 && preview.extras.length === 0 ? (
+            <div className={`rounded-2xl border border-dashed px-3 py-8 text-center ${dragOver ? "border-marigold bg-[#FFF8EC]" : "border-ink/15"}`}>
+              <p className="text-[16px] font-semibold">{t.emptyBillTitle}</p>
+              <p className="mt-1 text-[13px] text-ink-soft">{dragOver ? t.dropHere : t.emptyBillHint}</p>
+            </div>
+          ) : (
+            <ul>
+              {bill.lines.map((line) => {
+                const edit = preview.edits.find((row) => row.itemId === line.item_id);
+                return (
+                  <BillLineRow
+                    key={line.id}
+                    line={line}
+                    previewQty={edit?.qty}
+                    fresh={flashLines.includes(line.id)}
+                    onRemove={onRemove}
+                    onQty={onQty}
+                    onPrice={onPrice}
+                    onLineDiscount={onLineDiscount}
+                    onBill={onBill}
+                    onError={onError}
+                  />
+                );
+              })}
+              {preview.extras.map((spot) => (
+                <li key={spot.clauseId} className="bb-provisional border-b border-dashed border-ink/10 py-3" data-testid="provisional-line">
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold leading-tight">{spot.name}</p>
+                      <p className="text-[13px] text-ink-soft">
+                        {spot.qty} {unitLabel(spot.unit)}
+                      </p>
+                    </div>
+                    <p className="tabular shrink-0 text-[15px] font-medium">{rupee(spot.qty * Number(spot.price))}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {count > 0 ? (
+            <div
+              className={`mt-3 rounded-2xl border border-dashed px-3 py-3 text-center text-[13px] text-ink-soft ${
+                dragOver ? "border-marigold bg-[#FFF8EC] text-ink" : "hidden border-ink/15 md:block"
+              }`}
+            >
+              {t.dropHere}
+            </div>
+          ) : null}
+        </div>
+        </div>
+        <div
+          className="flex shrink-0 items-end justify-between gap-3 rounded-b-[28px] border-t border-ink/10 bg-white px-4 py-3 md:px-5"
+          data-testid="bill-total"
+        >
+          <p className="pb-1 text-[11px] font-semibold tracking-[0.16em] text-ink-soft">{t.total}</p>
           <p
             key={`${bill.id}-${payable}`}
-            className={`tabular text-[48px] font-medium leading-none tracking-tight md:text-[56px] ${payable > 0 ? "bb-pop" : ""}`}
+            className={`tabular text-[40px] font-medium leading-none tracking-tight md:text-[48px] ${payable > 0 ? "bb-pop" : ""}`}
             data-testid="payable"
           >
-            <span className="mr-0.5 text-[26px] text-marigold md:text-[30px]">₹</span>
+            <span className="mr-0.5 text-[22px] text-marigold md:text-[26px]">₹</span>
             {payable.toLocaleString("en-IN")}
           </p>
         </div>
-        <div className="text-right">
-          <p className="text-[13px] text-ink-soft">Bill #{bill.id}</p>
-          <button
-            type="button"
-            onClick={onNewBill}
-            className="mt-2 h-9 rounded-full border border-ink/10 px-3 text-[13px] font-semibold"
-            data-testid="new-bill"
-          >
-            {t.newBillPlus}
-          </button>
-        </div>
-      </div>
-      {offline ? (
-        <p className="mt-2 inline-block rounded-full bg-[#F8E3C0] px-3 py-1 text-[12px] font-semibold" data-testid="offline-badge">
-          {t.offlineSaved}
-        </p>
-      ) : null}
-      {blocked ? <p className="mt-2 text-[12px] font-medium text-[#B3261E]">{t.unpricedNote(bill.missing_rates)}</p> : null}
+      </section>
+    </>
+  );
+}
 
-      <div className="mt-3" data-testid="bill-lines">
-        {count === 0 && preview.extras.length === 0 ? (
-          <div className={`rounded-2xl border border-dashed px-3 py-8 text-center ${dragOver ? "border-marigold bg-[#FFF8EC]" : "border-ink/15"}`}>
-            <p className="text-[16px] font-semibold">{t.emptyBillTitle}</p>
-            <p className="mt-1 text-[13px] text-ink-soft">{dragOver ? t.dropHere : t.emptyBillHint}</p>
-          </div>
-        ) : (
-          <ul>
-            {bill.lines.map((line) => {
-              const edit = preview.edits.find((row) => row.itemId === line.item_id);
-              return (
-                <BillLineRow
-                  key={line.id}
-                  line={line}
-                  previewQty={edit?.qty}
-                  fresh={flashLines.includes(line.id)}
-                  onRemove={onRemove}
-                  onQty={onQty}
-                  onPrice={onPrice}
-                  onLineDiscount={onLineDiscount}
-                  onBill={onBill}
-                  onError={onError}
-                />
-              );
-            })}
-            {preview.extras.map((spot) => (
-              <li key={spot.clauseId} className="bb-provisional border-b border-dashed border-ink/10 py-3" data-testid="provisional-line">
-                <div className="flex items-center gap-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold leading-tight">{spot.name}</p>
-                    <p className="text-[13px] text-ink-soft">
-                      {spot.qty} {unitLabel(spot.unit)}
-                    </p>
-                  </div>
-                  <p className="tabular shrink-0 text-[15px] font-medium">{rupee(spot.qty * Number(spot.price))}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        {count > 0 ? (
-          <div
-            className={`mt-3 rounded-2xl border border-dashed px-3 py-3 text-center text-[13px] text-ink-soft ${
-              dragOver ? "border-marigold bg-[#FFF8EC] text-ink" : "hidden border-ink/15 md:block"
-            }`}
-          >
-            {t.dropHere}
-          </div>
-        ) : null}
-      </div>
-
+function BillDetails({
+  bill,
+  offline,
+  payable,
+  onAdjust,
+  typing,
+  text,
+  busy,
+  onText,
+  onToggleTyping,
+  onSubmit,
+  children,
+}: {
+  bill: Bill;
+  offline: boolean;
+  payable: number;
+  onAdjust: (patch: Parameters<typeof api.setAdjustments>[0]) => Promise<void>;
+  typing: boolean;
+  text: string;
+  busy: boolean;
+  onText: (value: string) => void;
+  onToggleTyping: () => void;
+  onSubmit: () => void;
+  children?: ReactNode;
+}) {
+  const { t } = useLang();
+  const count = bill.lines.length;
+  const blocked = bill.missing_rates > 0;
+  return (
+    <section
+      className="min-w-0 max-w-full shrink-0 rounded-[28px] bg-white p-3 shadow-paper md:p-4"
+      data-testid="bill-details"
+    >
       {count > 0 ? (
-        <div className="mt-3 text-[13px] text-ink-soft">
-          <Adjustments bill={bill} onSave={onAdjust} />
-          <div className="mt-3 flex items-end justify-between gap-4 border-t border-dashed border-ink/15 pt-3">
+        <div className="text-[13px] text-ink-soft md:flex md:items-start md:gap-5">
+          <div className="min-w-0 md:flex-1 [&>[data-testid=adjustments]]:mt-0 [&>[data-testid=adjustments]]:border-t-0 [&>[data-testid=adjustments]]:pt-0 md:[&>[data-testid=adjustments]]:flex md:[&>[data-testid=adjustments]]:flex-wrap md:[&>[data-testid=adjustments]]:items-end md:[&>[data-testid=adjustments]]:gap-3 md:[&>[data-testid=adjustments]]:space-y-0 md:[&>[data-testid=adjustments]>*]:shrink-0 md:[&>[data-testid=adjustments]>div:first-child]:w-[300px] md:[&>[data-testid=adjustments]>label]:w-[220px]">
+            <Adjustments bill={bill} onSave={onAdjust} />
+          </div>
+          <div className="mt-3 flex items-start justify-between gap-4 border-t border-dashed border-ink/15 pt-3 md:mt-0 md:w-[250px] md:shrink-0 md:border-l md:border-t-0 md:border-ink/10 md:pl-5 md:pt-0">
             <div className="space-y-1">
               {offline ? <p>{t.taxWhenOnline}</p> : null}
               <Row label={t.subtotal} value={rupee(bill.subtotal, true)} />
@@ -700,7 +746,7 @@ function BillCard({
               )}
             </div>
             <div className="text-right">
-              <p className="text-[12px]">{t.grandTotal}</p>
+              <p className="whitespace-nowrap text-[12px]">{t.grandTotal}</p>
               <p className="text-[22px] font-semibold tabular text-ink">{rupee(payable)}</p>
             </div>
           </div>
@@ -713,12 +759,13 @@ function BillCard({
         </p>
       ) : null}
 
-      <button type="button" onClick={onToggleTyping} className="mt-2 text-[13px] font-medium text-ink-soft underline decoration-ink/20 underline-offset-4" data-testid="type-toggle">
+      <div className="md:mt-3 md:flex md:items-center md:gap-4 md:border-t md:border-dashed md:border-ink/15 md:pt-3">
+      <button type="button" onClick={onToggleTyping} className="mt-2 shrink-0 text-[13px] font-medium text-ink-soft underline decoration-ink/20 underline-offset-4" data-testid="type-toggle">
         {typing ? t.hideTyping : t.typeInstead}
       </button>
       {typing ? (
         <form
-          className="mt-2 flex items-center gap-2 rounded-full bg-[#F6F1E8] p-1.5"
+          className="mt-2 flex items-center gap-2 rounded-full bg-[#F6F1E8] p-1.5 md:min-w-0 md:flex-1"
           onSubmit={(event) => {
             event.preventDefault();
             onSubmit();
@@ -738,6 +785,8 @@ function BillCard({
           </button>
         </form>
       ) : null}
+      {children ? <div className="mt-3 border-t border-dashed border-ink/15 pt-3 md:ml-auto md:mt-0 md:w-[560px] md:shrink-0 md:border-t-0 md:pt-0">{children}</div> : null}
+      </div>
     </section>
   );
 }
@@ -761,7 +810,7 @@ function BillActions({
     "flex h-12 items-center justify-center gap-1.5 rounded-2xl border border-ink/10 bg-[#F6F1E8] px-3 text-[14px] font-semibold text-ink transition hover:bg-[#EFE7D8] disabled:opacity-40 disabled:hover:bg-[#F6F1E8]";
   return (
     <section
-      className="min-w-0 max-w-full shrink-0 rounded-[28px] bg-white p-3 shadow-paper md:p-4"
+      className="min-w-0 max-w-full"
       data-testid="bill-actions"
       aria-label={t.saveBill}
     >
