@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -189,10 +189,39 @@ def _open_draft(order_id: str) -> dict:
     return draft
 
 
-def _edited(draft: dict, change) -> dict:
+def _seen_rev(header: str | None) -> int | None:
+    """The revision the screen last saw, sent as X-WA-Rev. Missing means no check."""
+    if header is None or not str(header).strip():
+        return None
+    try:
+        return int(str(header).strip())
+    except ValueError:
+        raise HTTPException(400, "Bad revision") from None
+
+
+def _check_rev(draft: dict, header: str | None) -> dict:
+    seen = _seen_rev(header)
+    payload = draft.get("payload") or {}
+    if seen is not None and seen != drafts._rev(payload):
+        raise _stale(draft)
+    return payload
+
+
+def _stale(draft: dict) -> HTTPException:
+    fresh = get_deps().store.get_draft(draft["id"]) or draft
+    return HTTPException(
+        409,
+        {"message": drafts.STALE_MESSAGE, "code": "stale", "order": drafts.public_draft(fresh) if fresh.get("status") in drafts.OPEN else None},
+    )
+
+
+def _edited(draft: dict, change, header: str | None = None) -> dict:
+    seen = _check_rev(draft, header)
     try:
         payload = change(draft.get("payload") or {})
-        saved = drafts.save_edit(get_deps(), draft, payload)
+        saved = drafts.save_edit(get_deps(), draft, payload, seen=seen)
+    except drafts.StaleDraft:
+        raise _stale(draft) from None
     except drafts.DraftError as exc:
         raise HTTPException(400, str(exc)) from None
     return {"order": drafts.public_draft(saved)}
@@ -207,47 +236,62 @@ def _item(db: Session, item_id: int):
 
 
 @router.patch("/orders/{order_id:path}/lines/{index}")
-def edit_line(order_id: str, index: int, body: LineEditIn, db: Session = Depends(get_db)):
+def edit_line(order_id: str, index: int, body: LineEditIn, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
     draft = _open_draft(order_id)
-    return _edited(draft, lambda payload: drafts.edit_line(payload, index, body.model_dump()))
+    return _edited(draft, lambda payload: drafts.edit_line(payload, index, body.model_dump()), x_wa_rev)
 
 
 @router.delete("/orders/{order_id:path}/lines/{index}")
-def remove_line(order_id: str, index: int, db: Session = Depends(get_db)):
+def remove_line(order_id: str, index: int, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
     draft = _open_draft(order_id)
-    return _edited(draft, lambda payload: drafts.remove_line(payload, index))
+    return _edited(draft, lambda payload: drafts.remove_line(payload, index), x_wa_rev)
 
 
 @router.post("/orders/{order_id:path}/lines")
-def add_line(order_id: str, body: AddItemIn, db: Session = Depends(get_db)):
+def add_line(order_id: str, body: AddItemIn, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
     item = _item(db, body.item_id)
     draft = _open_draft(order_id)
-    return _edited(draft, lambda payload: drafts.add_item(payload, item, body.qty))
+    return _edited(draft, lambda payload: drafts.add_item(payload, item, body.qty), x_wa_rev)
 
 
 @router.post("/orders/{order_id:path}/choices/{index}")
-def choose(order_id: str, index: int, body: ChooseIn, db: Session = Depends(get_db)):
+def choose(order_id: str, index: int, body: ChooseIn, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
     item = _item(db, body.item_id)
     draft = _open_draft(order_id)
-    return _edited(draft, lambda payload: drafts.choose(payload, index, item))
+    return _edited(draft, lambda payload: drafts.choose(payload, index, item), x_wa_rev)
 
 
 @router.delete("/orders/{order_id:path}/choices/{index}")
-def drop_choice(order_id: str, index: int, db: Session = Depends(get_db)):
+def drop_choice(order_id: str, index: int, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
     draft = _open_draft(order_id)
-    return _edited(draft, lambda payload: drafts.drop_choice(payload, index))
+    return _edited(draft, lambda payload: drafts.drop_choice(payload, index), x_wa_rev)
+
+
+class DetailsIn(BaseModel):
+    customer_name: str | None = Field(None, max_length=200)
+    discount_kind: str | None = Field(None, max_length=16)
+    discount_value: str | None = Field(None, max_length=16)
+
+
+@router.patch("/orders/{order_id:path}/details")
+def edit_details(order_id: str, body: DetailsIn, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
+    """Customer name and bill discount on an open WhatsApp order."""
+    _viewer(db)
+    draft = _open_draft(order_id)
+    return _edited(draft, lambda payload: drafts.set_details(payload, body.model_dump()), x_wa_rev)
 
 
 @router.post("/orders/{order_id:path}/finish")
-def finish_order(order_id: str, db: Session = Depends(get_db)):
+def finish_order(order_id: str, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     """Make the bill and try the WhatsApp reply. A failed reply is shown on the order."""
     _viewer(db)
     draft = _open_draft(order_id)
+    _check_rev(draft, x_wa_rev)
     deps = get_deps()
     graph = UnconfiguredGraph() if drafts.is_test_phone(draft.get("phone") or "") else None
     try:

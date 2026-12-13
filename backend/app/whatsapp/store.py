@@ -69,9 +69,43 @@ class Store(Protocol):
 
     def purge_test(self, draft_ids: list[str], phones: list[str], bill_numbers: list[int]) -> dict: ...
 
+    def update_draft(self, draft: dict, expect_rev: int | None = None, expect_payload: dict | None = None) -> bool: ...
+
+    def find_open_draft(self, shop: str, phone: str) -> dict | None: ...
+
 
 class WaBase(DeclarativeBase):
     pass
+
+
+def _rev_of(payload) -> int:
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload) if payload else {}
+        except json.JSONDecodeError:
+            return 0
+    try:
+        return int((payload or {}).get("rev") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return 0
+
+
+def _same(stored, expect: dict | None) -> bool:
+    """Compare a stored payload with the one the caller read."""
+    if expect is None:
+        return True
+    if isinstance(stored, str):
+        try:
+            stored = json.loads(stored) if stored else {}
+        except json.JSONDecodeError:
+            stored = {}
+    return (stored or {}) == (expect or {})
+
+
+def _matches(payload, expect_rev: int | None, expect_payload: dict | None) -> bool:
+    if expect_rev is not None and _rev_of(payload) != int(expect_rev):
+        return False
+    return _same(payload, expect_payload)
 
 
 class ConversationRow(WaBase):
@@ -353,6 +387,25 @@ class MemoryStore:
             row["status"] = "billing"
             return True
 
+    def update_draft(self, draft: dict, expect_rev: int | None = None, expect_payload: dict | None = None) -> bool:
+        """Save only if the stored draft still has the revision / payload the caller read."""
+        with self._lock:
+            row = self._drafts.get(str(draft["id"]))
+            if row is None or not _matches(row.get("payload"), expect_rev, expect_payload):
+                return False
+            self._drafts[str(draft["id"])] = {"id": str(draft["id"]), **_draft_values(draft)}
+            return True
+
+    def find_open_draft(self, shop: str, phone: str) -> dict | None:
+        with self._lock:
+            rows = [
+                _draft_dict(copy.deepcopy(row))
+                for row in self._drafts.values()
+                if row.get("shop") == (shop or "default") and row.get("phone") == phone and row.get("status") in {"needs_info", "pending"}
+            ]
+        rows.sort(key=lambda row: (row.get("created_at") or "", row["id"]), reverse=True)
+        return rows[0] if rows else None
+
     def purge_test(self, draft_ids: list[str], phones: list[str], bill_numbers: list[int]) -> dict:
         with self._lock:
             orders = sum(1 for i in draft_ids if self._orders.pop(i, None) is not None)
@@ -570,6 +623,41 @@ class SqlStore:
             )
             db.commit()
             return bool(result.rowcount)
+
+    def update_draft(self, draft: dict, expect_rev: int | None = None, expect_payload: dict | None = None) -> bool:
+        """Save only if the stored draft still has the revision / payload the caller read.
+
+        One UPDATE guarded by the payload as it was read, so a shop edit and a
+        customer message racing each other cannot silently overwrite one another.
+        """
+        draft_id = str(draft["id"])
+        values = _draft_values(draft)
+        with self._session() as db:
+            row = db.get(DraftRow, draft_id)
+            if row is None:
+                return False
+            stored = row.payload
+            if not _matches(stored, expect_rev, expect_payload):
+                return False
+            result = db.execute(
+                update(DraftRow).where(DraftRow.id == draft_id, DraftRow.payload == stored).values(**values)
+            )
+            db.commit()
+            return bool(result.rowcount)
+
+    def find_open_draft(self, shop: str, phone: str) -> dict | None:
+        with self._session() as db:
+            row = db.scalars(
+                select(DraftRow)
+                .where(
+                    DraftRow.shop == (shop or "default"),
+                    DraftRow.phone == phone,
+                    DraftRow.status.in_(("needs_info", "pending")),
+                )
+                .order_by(DraftRow.created_at.desc(), DraftRow.id.desc())
+                .limit(1)
+            ).first()
+            return _draft_row_dict(row) if row is not None else None
 
     def purge_test(self, draft_ids: list[str], phones: list[str], bill_numbers: list[int]) -> dict:
         """Remove test orders. The bill counter goes back only if no other bill came after them."""

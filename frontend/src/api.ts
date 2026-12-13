@@ -25,6 +25,7 @@ async function parseError(res: Response): Promise<string> {
   try {
     const body = await res.json();
     if (typeof body?.detail === "string") return body.detail;
+    if (typeof body?.detail?.message === "string") return body.detail.message;
   } catch {
     /* ignore */
   }
@@ -49,6 +50,14 @@ function json(method: string, body: unknown): RequestInit {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
+}
+
+/** The revision the screen saw, so a stale save is refused (409) instead of overwriting. */
+function waRev(init: RequestInit, rev?: number): RequestInit {
+  if (rev === undefined) return init;
+  const headers = new Headers(init.headers);
+  headers.set("X-WA-Rev", String(rev));
+  return { ...init, headers };
 }
 
 /** Meta message ids can hold "/" or "+"; the server reads the id as a path. */
@@ -104,15 +113,19 @@ export const api = {
   archiveItem: (id: number) => send<{ ok: boolean }>(`/api/catalogue/${id}`, { method: "DELETE" }),
   customers: (q = "") => send<CustomerRecord[]>(`/api/customers${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`),
   whatsappOrders: () => send<WhatsAppOrdersResponse>("/api/whatsapp/orders?limit=30", { cache: "no-store" }),
-  waEditLine: (id: string, index: number, body: { qty?: string; unit?: string; unit_price?: string; gst_rate?: string }) =>
-    send<{ order: WhatsAppOrder }>(`${waPath(id)}/lines/${index}`, json("PATCH", body)),
-  waRemoveLine: (id: string, index: number) => send<{ order: WhatsAppOrder }>(`${waPath(id)}/lines/${index}`, { method: "DELETE" }),
-  waAddLine: (id: string, itemId: number, qty?: string) =>
-    send<{ order: WhatsAppOrder }>(`${waPath(id)}/lines`, json("POST", { item_id: itemId, qty })),
-  waChoose: (id: string, index: number, itemId: number) =>
-    send<{ order: WhatsAppOrder }>(`${waPath(id)}/choices/${index}`, json("POST", { item_id: itemId })),
-  waDropChoice: (id: string, index: number) => send<{ order: WhatsAppOrder }>(`${waPath(id)}/choices/${index}`, { method: "DELETE" }),
-  waFinish: (id: string) => send<{ order: WhatsAppOrder }>(`${waPath(id)}/finish`, { method: "POST" }),
+  waEditLine: (id: string, index: number, body: { qty?: string; unit?: string; unit_price?: string; gst_rate?: string }, rev?: number) =>
+    send<{ order: WhatsAppOrder }>(`${waPath(id)}/lines/${index}`, waRev(json("PATCH", body), rev)),
+  waRemoveLine: (id: string, index: number, rev?: number) =>
+    send<{ order: WhatsAppOrder }>(`${waPath(id)}/lines/${index}`, waRev({ method: "DELETE" }, rev)),
+  waAddLine: (id: string, itemId: number, qty?: string, rev?: number) =>
+    send<{ order: WhatsAppOrder }>(`${waPath(id)}/lines`, waRev(json("POST", { item_id: itemId, qty }), rev)),
+  waChoose: (id: string, index: number, itemId: number, rev?: number) =>
+    send<{ order: WhatsAppOrder }>(`${waPath(id)}/choices/${index}`, waRev(json("POST", { item_id: itemId }), rev)),
+  waDropChoice: (id: string, index: number, rev?: number) =>
+    send<{ order: WhatsAppOrder }>(`${waPath(id)}/choices/${index}`, waRev({ method: "DELETE" }, rev)),
+  waDetails: (id: string, body: { customer_name?: string; discount_kind?: string; discount_value?: string }, rev?: number) =>
+    send<{ order: WhatsAppOrder }>(`${waPath(id)}/details`, waRev(json("PATCH", body), rev)),
+  waFinish: (id: string, rev?: number) => send<{ order: WhatsAppOrder }>(`${waPath(id)}/finish`, waRev({ method: "POST" }, rev)),
   waDiscard: (id: string) => send<{ ok: boolean; id: string }>(`${waPath(id)}/discard`, { method: "POST" }),
   waPdfUrl: (id: string) => `${waPath(id)}/pdf`,
   reports: (preset: ReportPreset) => send<ReportPayload>(`/api/reports?preset=${preset}`),

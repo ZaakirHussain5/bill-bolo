@@ -315,6 +315,12 @@ const en = {
   waEditedHere: "Finished here",
   waReplyNotSent: "Bill saved. The WhatsApp reply did not go out.",
   waCancel: "Cancel",
+  waUnit: "Unit",
+  waCustomerReplied: "Customer replied",
+  waEditsKept: "Your edits are kept. New items they asked for are added.",
+  waCustomer: "Customer",
+  waCustomerPlaceholder: "Name (optional)",
+  waDiscount: "Discount",
 };
 
 export type Strings = typeof en;
@@ -548,7 +554,13 @@ const hinglish: Strings = {
   waShare: "Share",
   waEditedHere: "Yahan poora kiya",
   waReplyNotSent: "Bill save ho gaya. WhatsApp jawab nahi gaya.",
-  waCancel: "Raho do",
+  waCancel: "Rehne do",
+  waUnit: "Unit",
+  waCustomerReplied: "Customer ne reply kiya",
+  waEditsKept: "Aapke changes waise hi hain. Unhone jo naya maanga, woh jod diya.",
+  waCustomer: "Grahak",
+  waCustomerPlaceholder: "Naam (zaroori nahi)",
+  waDiscount: "Discount",
 };
 
 const hi: Strings = {
@@ -793,6 +805,12 @@ const hi: Strings = {
   waEditedHere: "यहाँ पूरा किया",
   waReplyNotSent: "बिल सेव हो गया। WhatsApp जवाब नहीं गया।",
   waCancel: "रद्द",
+  waUnit: "इकाई",
+  waCustomerReplied: "ग्राहक ने जवाब दिया",
+  waEditsKept: "आपके बदलाव वैसे ही हैं। उन्होंने जो नया माँगा, वह जोड़ दिया।",
+  waCustomer: "ग्राहक",
+  waCustomerPlaceholder: "नाम (ज़रूरी नहीं)",
+  waDiscount: "छूट",
 };
 
 export const STRINGS: Record<Lang, Strings> = { en, hinglish, hi };
