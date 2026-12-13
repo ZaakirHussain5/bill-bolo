@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import json
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
@@ -17,9 +17,14 @@ from app.config import upi_payee, upi_vpa
 from app.customer import apply_customer, customer_dict
 from app.i18n import MESSAGES, current_lang, t, unit_word
 from app.gst import D, money_str, price_bill, qty_str, rupee_speech
-from app.matcher import find_bill_line, match_item
+from app.matcher import find_bill_line, match_item, salvage_phrase
 from app.models import Bill, BillLine, Item, Setting
 from app.parser import canonical_unit, convert_qty
+
+# A rate said aloud must be a believable rupee figure.
+MAX_VOICE_RATE = Decimal("100000")
+WEIGHABLE_UNITS = {"kg", "l"}
+LONG_NAMES_SHOWN = 3
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -124,7 +129,9 @@ def _candidate(item: Item, score: float) -> dict:
     }
 
 
-def _add_line(db: Session, bill: Bill, item: Item, qty: Decimal, unit: str | None, heard: str) -> BillLine:
+def _add_line(
+    db: Session, bill: Bill, item: Item, qty: Decimal, unit: str | None, heard: str, rate: Decimal | None = None
+) -> BillLine:
     final_qty, final_unit = convert_qty(D(qty), unit, item.unit)
     line = BillLine(
         bill_id=bill.id,
@@ -133,7 +140,8 @@ def _add_line(db: Session, bill: Bill, item: Item, qty: Decimal, unit: str | Non
         name_hi=item.name_hi or "",
         qty=qty_str(final_qty),
         unit=final_unit,
-        unit_price=money_str(D(item.price)),
+        # A rate said aloud overrides the catalogue rate for this line only.
+        unit_price=money_str(rate if rate is not None else D(item.price)),
         gst_rate=str(int(D(item.gst_rate))) if D(item.gst_rate) == D(item.gst_rate).to_integral() else money_str(D(item.gst_rate)),
         heard=heard,
         position=len(bill.lines) + 1,
@@ -146,17 +154,21 @@ def _add_line(db: Session, bill: Bill, item: Item, qty: Decimal, unit: str | Non
     return line
 
 
-def _add_or_merge(db: Session, bill: Bill, item: Item, qty: Decimal, unit: str | None, heard: str) -> tuple[BillLine, bool]:
+def _add_or_merge(
+    db: Session, bill: Bill, item: Item, qty: Decimal, unit: str | None, heard: str, rate: Decimal | None = None
+) -> tuple[BillLine, bool]:
     """Say an item twice and it is one line with the sum, not two lines."""
     final_qty, final_unit = convert_qty(D(qty), unit, item.unit)
     for line in reversed(list(bill.lines)):
         if line.item_id == item.id and line.unit == final_unit:
             line.qty = qty_str(D(line.qty) + final_qty)
+            if rate is not None:
+                line.unit_price = money_str(rate)  # the latest rate said wins for the whole line
             if heard:
                 line.heard = heard
             db.flush()
             return line, True
-    return _add_line(db, bill, item, qty, unit, heard), False
+    return _add_line(db, bill, item, qty, unit, heard, rate), False
 
 
 def _set_qty(line: BillLine, item: Item, qty: Decimal, unit: str | None, heard: str) -> None:
@@ -175,6 +187,9 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
     catalogue = [item for item in every_item if item.active == 1]
     by_id = {item.id: item for item in every_item}
     effects: list[dict] = []
+    if parsed.get("long_input") and action in {"add", "update", "remove"}:
+        # A rant: the reply is a short summary, and chatter is not billed. See _speech.
+        effects.append({"type": "long_input"})
 
     # Answer to a follow-up question, e.g. "3" after "How many kilos of atta?".
     if context and action == "add" and items:
@@ -269,6 +284,8 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
                     )
                 continue
             item = by_id.get(line.item_id) if line.item_id else None
+            if action == "update" and _has_price(entry) and _update_with_price(line, item, entry, effects):
+                continue
             if action == "update" and item is None and not line.item_id:
                 final_qty, final_unit = convert_qty(D(entry["qty"]), entry.get("unit"), line.unit)
                 line.qty = qty_str(final_qty)
@@ -317,6 +334,15 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
             effects.append({"type": "removed", "name": gone.name, "heard": name, "line_id": gone.id})
             bill.lines.remove(gone)
             db.delete(gone)
+    for name in parsed.get("remove") or []:
+        # "2 maggi daalo, atta hatao": the remove half of a mixed sentence.
+        gone = find_bill_line(name, list(bill.lines), by_id)
+        if gone is None:
+            effects.append({"type": "not_found", "name": _display_name(name), "heard": name})
+            continue
+        effects.append({"type": "removed", "name": gone.name, "heard": name, "line_id": gone.id})
+        bill.lines.remove(gone)
+        db.delete(gone)
     for entry in items:
         _add_or_ask(db, bill, catalogue, entry, effects, by_id)
     if action == "add" and parsed.get("discount"):
@@ -332,7 +358,7 @@ def apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = N
             bill.discount_kind = kind
             bill.discount_value = value
             effects.append({"type": "discount", "speech": _discount_speech(kind, value), "kind": kind, "value": value})
-    if not effects and action == "add":
+    if not [effect for effect in effects if effect["type"] != "long_input"] and action == "add":
         effects.append(_clarify("no_item", t("ask_items")))
     db.flush()
     return {"bill": bill, "effects": effects, "speech": _speech(action, effects, bill), "action": action}
@@ -394,7 +420,111 @@ def _display_name(raw: str) -> str:
     return " ".join(word[:1].upper() + word[1:] for word in words)[:160] or raw
 
 
-def _add_unknown_line(db: Session, bill: Bill, entry: dict, heard: str) -> BillLine:
+
+def _has_price(entry: dict) -> bool:
+    return entry.get("rate") is not None or entry.get("amount") is not None
+
+
+def _rate_in_unit(rate: Decimal, rate_unit: str | None, item_unit: str) -> Decimal:
+    """A rate said "per gram" or "per dozen" restated per the line's own unit."""
+    said = canonical_unit(rate_unit) if rate_unit else None
+    if said == "g" and item_unit == "kg":
+        return rate * 1000
+    if said == "ml" and item_unit == "l":
+        return rate * 1000
+    if said == "dozen" and item_unit == "piece":
+        return rate / 12
+    return rate
+
+
+def voice_price(entry: dict, item_unit: str, catalogue_rate: Decimal | None) -> dict:
+    """What a price said aloud means for one line.
+
+    "rate" is a per-unit rate and wins over the catalogue rate for this line:
+      "doodh 30 rupaye", "milk at 30", "ek soap 40 wala", "2 kilo atta 45 rupaye kilo".
+    "amount" is a rupee figure with no "per":
+      "total" ("2 milk for 60 rupees", "100 rupees worth of atta") is the line total.
+      "ka" ("100 ka atta", "maggi 14 ka") reads by the item: loose goods (kg, litre) are rupees' worth,
+      packed goods (packet, piece) are the pack price, i.e. the rate.
+    A total with a quantity gives rate = total / qty. A total without a quantity on loose goods gives
+    qty = total / rate. Otherwise the figure is the rate for one.
+
+    Returns {"rate": Decimal | None, "qty": Decimal | None, "rate_only": bool, "bad": bool}.
+    qty is set only when it was worked out from the rupees, in the item's own unit.
+    """
+    out: dict = {"rate": None, "qty": None, "rate_only": False, "bad": False}
+    iu = canonical_unit(item_unit) or item_unit
+    qty_said = bool(entry.get("qty_given", True)) or bool(entry.get("unit"))
+    rate: Decimal | None = None
+    # "ek dozen anda 84 rupaye": a price said with a dozen is per dozen.
+    per_dozen = canonical_unit(entry.get("unit")) == "dozen" and iu == "piece"
+    if entry.get("rate") is not None:
+        rate_unit = entry.get("rate_unit") or ("dozen" if per_dozen else None)
+        rate = _rate_in_unit(D(entry["rate"]), rate_unit, iu)
+    elif entry.get("amount") is not None:
+        amount = D(entry["amount"])
+        weighable = iu in WEIGHABLE_UNITS
+        if entry.get("amount_kind") != "total" and not weighable:
+            rate = amount / 12 if per_dozen else amount
+        elif qty_said:
+            qty, _unit = convert_qty(D(entry["qty"]), entry.get("unit"), iu)
+            if qty <= 0:
+                out["bad"] = True
+                return out
+            rate = amount / qty
+        elif weighable and catalogue_rate is not None and catalogue_rate > 0:
+            qty = (amount / catalogue_rate).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+            if qty <= 0:
+                out["bad"] = True
+                return out
+            out["qty"] = qty
+        else:
+            rate = amount
+    if rate is not None:
+        rate = rate.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if rate <= 0 or rate > MAX_VOICE_RATE:
+            out["bad"] = True
+            return out
+        out["rate"] = rate
+    out["rate_only"] = out["rate"] is not None and out["qty"] is None and not qty_said
+    return out
+
+
+def _update_with_price(line: BillLine, item: Item | None, entry: dict, effects: list[dict]) -> bool:
+    """"atta 50 rupaye kar do", "milk rate 32": change a line's rate (and its quantity only if one was said)."""
+    current = D(line.unit_price) if line.unit_price else (D(item.price) if item is not None else None)
+    price = voice_price(entry, line.unit, current)
+    if price["bad"]:
+        effects.append({"type": "rate_error", "name": line.name})
+        for key in ("rate", "rate_unit", "amount", "amount_kind"):
+            entry.pop(key, None)
+        return not (entry.get("qty_given", True) or entry.get("unit"))
+    if price["rate"] is not None:
+        line.unit_price = money_str(price["rate"])
+    changed_qty = price["qty"] is not None or bool(entry.get("qty_given", True) or entry.get("unit"))
+    if price["qty"] is not None:
+        line.qty = qty_str(price["qty"])
+    elif changed_qty:
+        final_qty, final_unit = convert_qty(D(entry["qty"]), entry.get("unit"), line.unit)
+        line.qty = qty_str(final_qty)
+        line.unit = final_unit
+    if entry.get("heard"):
+        line.heard = entry["heard"]
+    effects.append(
+        {
+            "type": "updated" if changed_qty else "rate_set",
+            "name": line.name,
+            "qty": line.qty,
+            "unit": line.unit,
+            "rate": line.unit_price,
+            "heard": line.heard,
+            "line_id": line.id,
+        }
+    )
+    return True
+
+
+def _add_unknown_line(db: Session, bill: Bill, entry: dict, heard: str, rate: Decimal | None = None) -> BillLine:
     """An item not in the catalogue goes on the bill with an empty rate to fill in."""
     spoken = canonical_unit(entry.get("unit")) if entry.get("unit") else None
     qty = D(entry["qty"])
@@ -412,7 +542,7 @@ def _add_unknown_line(db: Session, bill: Bill, entry: dict, heard: str) -> BillL
         name_hi="",
         qty=qty_str(qty),
         unit=unit,
-        unit_price="",
+        unit_price=money_str(rate) if rate is not None else "",
         gst_rate="5",
         heard=heard,
         position=len(bill.lines) + 1,
@@ -452,7 +582,43 @@ def _add_or_ask(
         found = Match(status="match", item=by_id[entry["item_id"]], candidates=[by_id[entry["item_id"]]], score=100.0)
     else:
         found = match_item(entry["name"], catalogue)
-    bare = not entry.get("qty_given", True) and not entry.get("unit")
+    if found.status == "ambiguous" and _has_price(entry):
+        # "ek soap 40 wala": if exactly one of the candidates costs 40, that is the one.
+        said = entry.get("rate") if entry.get("rate") is not None else (
+            entry.get("amount") if entry.get("amount_kind") == "ka" else None
+        )
+        same_price = [row for row in found.candidates if said is not None and D(row.price) == D(said)]
+        if len(same_price) == 1:
+            from app.matcher import Match
+
+            found = Match(status="match", item=same_price[0], candidates=same_price, score=found.score)
+    priced: dict | None = None
+    if _has_price(entry) and found.status == "match" and found.item is not None:
+        item = found.item
+        existing = next((row for row in reversed(list(bill.lines)) if row.item_id == item.id), None)
+        current = D(existing.unit_price) if existing is not None and existing.unit_price else D(item.price)
+        priced = voice_price(entry, item.unit, current)
+        if priced["bad"]:
+            effects.append({"type": "rate_error", "name": item.name})
+            priced = None
+        elif priced["rate_only"] and existing is not None:
+            # "doodh 30 rupaye" with milk already on the bill: change its rate, not its quantity.
+            existing.unit_price = money_str(priced["rate"])
+            db.flush()
+            effects.append(
+                {
+                    "type": "rate_set",
+                    "name": existing.name,
+                    "rate": existing.unit_price,
+                    "qty": existing.qty,
+                    "unit": existing.unit,
+                    "heard": heard,
+                    "line_id": existing.id,
+                    "item_id": item.id,
+                }
+            )
+            return
+    bare = not entry.get("qty_given", True) and not entry.get("unit") and priced is None
     if bare and found.status == "match" and found.item is not None:
         if not has_clarify:
             effects.append(
@@ -467,20 +633,46 @@ def _add_or_ask(
             )
         return
     if found.status == "match" and found.item is not None:
-        line, merged = _add_or_merge(db, bill, found.item, D(entry["qty"]), entry.get("unit"), heard)
-        effects.append(
-            {
-                # A merged line reads as "updated" so Undo puts the old quantity back.
-                "type": "updated" if merged else "added",
-                "merged": merged,
-                "name": line.name,
-                "qty": line.qty,
-                "unit": line.unit,
-                "heard": heard,
-                "line_id": line.id,
-                "item_id": found.item.id,
-            }
-        )
+        qty_in, unit_in, rate = entry["qty"], entry.get("unit"), None
+        spoken = canonical_unit(unit_in) if unit_in else None
+        converted, _ = convert_qty(D(qty_in), unit_in, found.item.unit)
+        if (
+            spoken in {"kg", "g", "l", "ml"}
+            and canonical_unit(found.item.unit) in {"packet", "piece"}
+            and converted != converted.to_integral_value()
+            and not has_clarify
+        ):
+            # "pav kilo chai patti" on an item sold by the packet: a fraction of a packet is not a quantity.
+            effects.append(
+                _clarify(
+                    "need_qty",
+                    t("ask_qty", name=found.item.name),
+                    name=found.item.name,
+                    item_id=found.item.id,
+                    heard=heard,
+                    unit=found.item.unit,
+                )
+            )
+            return
+        if priced is not None:
+            rate = priced["rate"]
+            if priced["qty"] is not None:
+                qty_in, unit_in = priced["qty"], None
+        line, merged = _add_or_merge(db, bill, found.item, D(qty_in), unit_in, heard, rate)
+        effect = {
+            # A merged line reads as "updated" so Undo puts the old quantity back.
+            "type": "updated" if merged else "added",
+            "merged": merged,
+            "name": line.name,
+            "qty": line.qty,
+            "unit": line.unit,
+            "heard": heard,
+            "line_id": line.id,
+            "item_id": found.item.id,
+        }
+        if rate is not None:
+            effect["rate"] = line.unit_price
+        effects.append(effect)
         return
     if found.status == "ambiguous":
         effects.append(
@@ -493,6 +685,27 @@ def _add_or_ask(
                 "candidates": [_candidate(item, found.score) for item in found.candidates],
             }
         )
+        return
+    long_mode = any(effect["type"] == "long_input" for effect in effects)
+    if (len(entry["name"].split()) > 5 or (long_mode and len(entry["name"].split()) > 1)) and not entry.get("salvaged"):
+        # "mehmaan aaye hain isliye do kilo atta": keep the product, drop the chatter around it.
+        rescued = salvage_phrase(entry["name"], catalogue)
+        if rescued:
+            return _add_or_ask(db, bill, catalogue, {**entry, "name": rescued, "salvaged": True}, effects, by_id)
+    spoken_unit = canonical_unit(entry.get("unit")) if entry.get("unit") else None
+    unknown_unit = {"g": "kg", "ml": "l", "dozen": "piece"}.get(spoken_unit or "", spoken_unit or "piece")
+    rate: Decimal | None = None
+    if _has_price(entry):
+        said = voice_price(entry, unknown_unit, None)
+        if said["bad"]:
+            effects.append({"type": "rate_error", "name": _display_name(entry["name"])})
+            bare = not entry.get("qty_given", True) and not entry.get("unit")
+        else:
+            rate, bare = said["rate"], False
+    if len(entry["name"].split()) > 5 or (long_mode and not (entry.get("unit") or rate is not None)):
+        # Not a product name: a sentence, or chatter inside a long rant. Do not bill it.
+        if not has_clarify and not long_mode:
+            effects.append(_clarify("no_item", t("ask_items")))
         return
     if bare:
         # A lone unknown word: "hello", "quinoa", gibberish. Ask, do not bill it.
@@ -514,22 +727,45 @@ def _add_or_ask(
         elif spoken == "dozen":
             extra = extra * Decimal(12)
         same.qty = qty_str(D(same.qty) + extra)
+        if rate is not None:
+            same.unit_price = money_str(rate)
         db.flush()
-        effects.append(
-            {"type": "updated", "merged": True, "name": same.name, "qty": same.qty, "unit": same.unit, "heard": heard, "line_id": same.id}
-        )
+        merged_effect = {"type": "updated", "merged": True, "name": same.name, "qty": same.qty, "unit": same.unit, "heard": heard, "line_id": same.id}
+        if rate is not None:
+            merged_effect["rate"] = same.unit_price
+        effects.append(merged_effect)
         return
-    line = _add_unknown_line(db, bill, entry, heard)
-    effects.append(
-        {
-            "type": "unknown",
-            "name": line.name,
-            "qty": line.qty,
-            "unit": line.unit,
-            "heard": heard,
-            "line_id": line.id,
-        }
-    )
+    line = _add_unknown_line(db, bill, entry, heard, rate)
+    new_effect = {
+        # With a rate said aloud the line is complete; without one it waits for a rate.
+        "type": "unknown" if rate is None else "added",
+        "name": line.name,
+        "qty": line.qty,
+        "unit": line.unit,
+        "heard": heard,
+        "line_id": line.id,
+    }
+    if rate is not None:
+        new_effect["rate"] = line.unit_price
+    effects.append(new_effect)
+
+
+def choose_price(item: Item, qty: Decimal, unit: str | None, heard: str) -> tuple[Decimal, str | None, Decimal | None]:
+    """A rate said with an ambiguous item ("ek soap 40 wala") is kept in what was heard.
+    When the shopkeeper picks the item, read it back from there. Returns (qty, unit, rate)."""
+    from app.parser import parse_chunk
+
+    entry = parse_chunk(heard or "")
+    if not entry or not _has_price(entry):
+        return qty, unit, None
+    entry = {**entry, "qty": qty, "unit": unit}
+    entry["qty_given"] = True if (unit or qty != 1) else entry.get("qty_given", True)
+    price = voice_price(entry, item.unit, D(item.price))
+    if price["bad"]:
+        return qty, unit, None
+    if price["qty"] is not None:
+        return price["qty"], None, price["rate"]
+    return qty, unit, price["rate"]
 
 
 def add_known(
@@ -539,8 +775,9 @@ def add_known(
     qty: Decimal,
     unit: str | None,
     heard: str,
+    rate: Decimal | None = None,
 ) -> BillLine:
-    line, _ = _add_or_merge(db, bill, item, qty, unit, heard)
+    line, _ = _add_or_merge(db, bill, item, qty, unit, heard, rate)
     db.commit()
     db.refresh(bill)
     return line
@@ -550,21 +787,34 @@ def _speech(action: str, effects: list[dict], bill: Bill, lang: str | None = Non
     lang = lang or current_lang()
     if any(effect["type"] == "query" for effect in effects):
         return rupee_speech(_totals(bill)["payable"], lang)
+    if any(effect["type"] == "long_input" for effect in effects):
+        return _long_summary(effects, bill, lang)
     ambiguous = [effect for effect in effects if effect["type"] == "ambiguous"]
     added = [effect for effect in effects if effect["type"] == "added" or (effect["type"] == "updated" and effect.get("merged"))]
     updated = [effect for effect in effects if effect["type"] == "updated" and not effect.get("merged")]
     removed = [effect for effect in effects if effect["type"] == "removed"]
     unknown = [effect for effect in effects if effect["type"] == "unknown"]
     clarify = [effect for effect in effects if effect["type"] == "clarify"]
+    not_found = [effect for effect in effects if effect["type"] == "not_found"]
+    rated = [effect for effect in effects if effect.get("rate") or effect["type"] == "rate_set"]
     parts: list[str] = []
     if action == "update" and len(updated) == 1 and not ambiguous:
         row = updated[0]
         parts.append(t("updated", lang, name=row["name"], qty=row["qty"]))
     elif removed and not added:
-        parts.append(t("removed", lang, name=removed[0]["name"]))
+        parts.append(_removed_speech(removed, lang))
     elif added:
         n = len(added)
         parts.append(t("added_1", lang) if n == 1 else t("added_n", lang, n=n))
+        if removed:
+            # "2 maggi daalo, atta hatao": say both halves.
+            parts.append(_removed_speech(removed, lang))
+    for effect in rated[:2]:
+        parts.append(t("rate_set", lang, name=effect["name"], rate=_spoken_number(effect.get("rate") or "0")))
+    if any(effect["type"] == "rate_error" for effect in effects):
+        parts.append(t("bad_rate", lang))
+    for effect in not_found[:1]:
+        parts.append(t("not_on_bill", lang, name=effect["name"]))
     if unknown:
         parts.append(t("added_unknown", lang, name=unknown[0]["name"]))
     for effect in effects:
@@ -578,6 +828,43 @@ def _speech(action: str, effects: list[dict], bill: Bill, lang: str | None = Non
         parts.append(_clarify_text(clarify[0], lang))
     if not parts:
         return t("didnt_get", lang)
+    return _sentences(parts, lang)
+
+
+def _removed_speech(removed: list[dict], lang: str) -> str:
+    if len(removed) == 1:
+        return t("removed", lang, name=removed[0]["name"])
+    return t("removed_n", lang, n=len(removed))
+
+
+def _long_summary(effects: list[dict], bill: Bill, lang: str) -> str:
+    """A long rant gets a short reply: how many items, the bill total, the first few names. Never an echo."""
+    names: list[str] = []
+    for effect in effects:
+        if effect["type"] in {"added", "updated", "unknown", "rate_set"} and effect.get("name") and effect["name"] not in names:
+            names.append(effect["name"])
+    ambiguous = [effect for effect in effects if effect["type"] == "ambiguous"]
+    clarify = [effect for effect in effects if effect["type"] == "clarify"]
+    removed = [effect for effect in effects if effect["type"] == "removed"]
+    parts: list[str] = []
+    if names:
+        shown = ", ".join(name[:40] for name in names[:LONG_NAMES_SHOWN])
+        if len(names) > LONG_NAMES_SHOWN:
+            shown += " " + t("and_more", lang, more=len(names) - LONG_NAMES_SHOWN)
+        total = _spoken_number(str(int(_totals(bill)["payable"])))
+        key = "long_summary_one" if len(names) == 1 else "long_summary"
+        parts.append(t(key, lang, n=len(names), total=total, names=shown))
+    if removed:
+        parts.append(_removed_speech(removed, lang))
+    if ambiguous:
+        parts.append(t("which", lang))
+    elif clarify:
+        parts.append(_clarify_text(clarify[0], lang)[:120])
+    unknown = [effect for effect in effects if effect["type"] == "unknown"]
+    if unknown:
+        parts.append(t("added_unknown", lang, name=unknown[0]["name"][:40]))
+    if not parts:
+        return t("ask_items", lang)
     return _sentences(parts, lang)
 
 
@@ -857,15 +1144,21 @@ def parsed_for_json(parsed: dict) -> dict:
     items = []
     for entry in parsed.get("items") or []:
         qty = entry.get("qty")
-        items.append(
-            {
-                "name": entry.get("name"),
-                "qty": float(qty) if isinstance(qty, Decimal) else qty,
-                "unit": entry.get("unit"),
-                "heard": entry.get("heard"),
-            }
-        )
+        row = {
+            "name": entry.get("name"),
+            "qty": float(qty) if isinstance(qty, Decimal) else qty,
+            "unit": entry.get("unit"),
+            "heard": entry.get("heard"),
+        }
+        for key in ("rate", "amount"):
+            if entry.get(key) is not None:
+                row[key] = float(entry[key])
+        if entry.get("amount_kind"):
+            row["amount_kind"] = entry["amount_kind"]
+        items.append(row)
     out = {"action": parsed.get("action"), "items": items}
+    if parsed.get("remove"):
+        out["remove"] = list(parsed["remove"])
     if parsed.get("customer"):
         out["customer"] = parsed["customer"]
     if parsed.get("discount"):

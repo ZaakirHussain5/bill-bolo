@@ -142,6 +142,37 @@ MESSAGES: dict[str, dict[str, str]] = {
         "hinglish": "Discount hata diya",
         "hi": "छूट हटा दी",
     },
+    "rate_set": {
+        "en": "{name} rate set to {rate} rupees",
+        "hinglish": "{name} ka rate {rate} rupaye kar diya",
+        "hi": "{name} का रेट {rate} रुपये कर दिया",
+    },
+    "bad_rate": {
+        "en": "That rate doesn't look right, so I kept the usual rate.",
+        "hinglish": "Yeh rate theek nahi lag raha, isliye purana rate rakha.",
+        "hi": "यह रेट ठीक नहीं लग रहा, इसलिए पुराना रेट रखा।",
+    },
+    "not_on_bill": {
+        "en": "{name} is not on the bill",
+        "hinglish": "{name} bill mein nahi hai",
+        "hi": "{name} बिल में नहीं है",
+    },
+    "removed_n": {
+        "en": "Removed {n} items",
+        "hinglish": "{n} cheezein hata di",
+        "hi": "{n} चीज़ें हटा दीं",
+    },
+    "long_summary": {
+        "en": "Added {n} items, bill total {total} rupees: {names}",
+        "hinglish": "{n} cheezein jod di, bill kul {total} rupaye: {names}",
+        "hi": "{n} चीज़ें जोड़ दीं, बिल कुल {total} रुपये: {names}",
+    },
+    "long_summary_one": {
+        "en": "Added one item, bill total {total} rupees: {names}",
+        "hinglish": "Ek cheez jod di, bill kul {total} rupaye: {names}",
+        "hi": "एक चीज़ जोड़ दी, बिल कुल {total} रुपये: {names}",
+    },
+    "and_more": {"en": "and {more} more", "hinglish": "aur {more} aur", "hi": "और {more} और"},
 }
 
 _UNIT_WORDS = {
