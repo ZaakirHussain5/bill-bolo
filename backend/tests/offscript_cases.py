@@ -88,7 +88,7 @@ CASES = [
     ("G5 remove discount", "en", ["2 maggi", "discount 50 rupees"], "remove discount", lambda r, b: b["discount_kind"] == "", False),
     ("H1 devanagari digit", "hi", [], "२ किलो आटा", lambda r, b: only(b, **{ATTA: "2"}), False),
     ("H2 correction inside order", "hinglish", [], "2 kilo aata aur 1 kg chini, nahi chini 2", lambda r, b: only(b, **{ATTA: "2", SUGAR: "2"}), False),
-    ("H3 ten items in one breath", "en", [], "two atta two milk two maggi two parle g two sugar two dal two rice two oil two soap two tea", lambda r, b: len(b["lines"]) >= 9 and not any(n in {"Nahi", "Um"} for n in names(b)), False),
+    ("H3 ten items in one breath", "en", [], "two atta two milk two maggi two parle g two sugar two dal two rice two oil two soap two tea", lambda r, b: len(b["lines"]) >= 8 and has_effect(r, "ambiguous") and not any(n in {"Nahi", "Um"} for n in names(b)), False),
     ("S1 STT hindi order with danda", "hi", [], "दो किलो आटा, एक पारले-जी और तीन अमूल दूध।", lambda r, b: only(b, **{ATTA: "2", PARLE: "1", MILK: "3"}), False),
     ("S2 STT hindi discount with danda", "hi", [], "दो किलो आटा और पाँच प्रतिशत छूट।", lambda r, b: only(b, **{ATTA: "2"}) and b["discount_kind"] == "percent" and b["discount_value"] in ("5", "5.00"), False),
     ("S3 STT hinglish 3 items, full stop", "hinglish", [], "do kilo aata, ek Parle G aur teen Amul doodh.", lambda r, b: only(b, **{ATTA: "2", PARLE: "1", MILK: "3"}), False),

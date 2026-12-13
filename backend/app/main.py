@@ -29,6 +29,7 @@ from app.billing import (
     acting_user_id,
     add_known,
     apply_parsed,
+    choose_price,
     create_catalogue_item,
     get_active_bill,
     get_or_create_active,
@@ -63,7 +64,8 @@ ALLOWED_GST = {"0", "5", "12", "18"}
 
 
 class UtteranceIn(BaseModel):
-    text: str = Field(min_length=1, max_length=1000)
+    # Room for a long rant; the reply to one is a short summary (see billing._long_summary).
+    text: str = Field(min_length=1, max_length=4000)
     # The follow-up question this utterance answers, echoed back from the last reply.
     context: dict | None = None
 
@@ -475,7 +477,7 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "Quantity must be a number") from exc
         if qty <= 0:
             raise HTTPException(400, "Quantity must be more than zero")
-        unit = canonical_unit(body.unit) if body.unit else None
+        qty, unit, rate = choose_price(item, qty, canonical_unit(body.unit) if body.unit else None, body.heard)
         try:
             from app.parser import convert_qty
 
@@ -483,7 +485,7 @@ def create_app() -> FastAPI:
             check_manual_qty(in_unit, line_unit)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        add_known(db, bill, item, qty, unit, body.heard)
+        add_known(db, bill, item, qty, unit, body.heard, rate)
         db.refresh(bill)
         return serialize_bill(bill)
 

@@ -125,10 +125,15 @@ SHORT_UNITS = {"g", "l"}
 
 SAWA = {"sawa", "sauva", "savva"}
 SAADE = {"saade", "sade", "saadhe", "sadhe"}
-PAUNE = {"paune", "pauneh"}
+PAUNE = {"paune", "pauneh", "pauna", "paun"}
+# "pav kilo chai patti": a pav is a quarter of a kilo or litre. Only before a unit,
+# so "pav bhaji" and the bread pav are left alone.
+PAV = {"pav", "paav", "pao", "paau"}
+PAV_UNITS = {"kilo", "kilos", "kg", "kgs", "kilogram", "litre", "litres", "liter", "liters", "ltr"}
 
 FILLER_RE = re.compile(
     r"\b(i want|i need|i d like|i would like|give me|can i have|can i get|add|also|some|more|"
+    r"daalo|daal do|daal de|dal do|dalo|jod do|jodo|jod de|joda do|joda de|joda|include|"
     r"mujhe|mujhko|humko|humein|chahiye|chaiye|please|pls|ji|bhaiya|bhai|"
     r"dena|lena|lelo|bas|sirf|de do|dedo|kar do|kardo|kar de|karde|kar dijiye|kar dijie|"
     r"um|umm|uh|uhh|hmm|erm|matlab|haan|acha|accha|achha|achcha|arre|arey|yaar|"
@@ -155,7 +160,7 @@ REMOVE_RE = re.compile(
 )
 UPDATE_RE = re.compile(r"^(nahi|nahin|nai|galat|sorry|no|nope|actually|wait)\b")
 SET_RE = re.compile(r"\b(kar do|kardo|kar de|karde|kar dijiye|kar dijie|set it to|set to)\b")
-ADD_VERB_RE = re.compile(r"\b(add|jod do|jodo|jod de|daal do|daalo|dal do|include)\b")
+ADD_VERB_RE = re.compile(r"\b(add|jod do|jodo|jod de|joda do|joda de|daal do|daalo|dal do|include)\b")
 CHANGE_RE = re.compile(r"\b(badal do|badal|change kar|ki jagah|make it|make that|make|change it to|change to|change|instead)\b")
 
 # Small talk and off-topic requests. A chunk like this is not an item.
@@ -284,11 +289,39 @@ def split_runon(chunk: str) -> list[str]:
     pieces: list[list[str]] = [[]]
     has_qty = has_name = False
     prev_qty = False
-    for token in tokens:
-        starter = _starts_qty(token)
+    in_price: set[int] = set()
+    span_start: set[int] = set()
+    for start, end in price_spans(tokens):
+        in_price.update(range(start, end))
+        span_start.add(start)
+    has_price = False
+    after_price = False
+    price_after_name = False
+    for index, token in enumerate(tokens):
+        if index in in_price:
+            if index in span_start:
+                # A second price in one piece starts the next item: "100 ka atta 50 ka doodh".
+                if has_price and has_name:
+                    pieces.append([])
+                    has_qty = has_name = has_price = False
+                    prev_qty = False
+                price_after_name = has_name
+                has_price = True
+            pieces[-1].append(token)
+            after_price = True
+            prev_qty = False
+            continue
+        starter = _starts_qty(token) or (token in PAV and index + 1 < len(tokens) and tokens[index + 1] in PAV_UNITS)
+        if after_price and price_after_name and not starter and token not in EDGE_WORDS and has_price:
+            # "maggi 14 ka doodh 30 ka": a name after a trailing price is the next item.
+            pieces.append([])
+            has_qty = has_name = has_price = False
+            prev_qty = False
+            price_after_name = False
+        after_price = False
         if starter and has_qty and has_name and not prev_qty:
             pieces.append([])
-            has_qty = has_name = False
+            has_qty = has_name = has_price = False
         pieces[-1].append(token)
         if starter:
             has_qty = True
@@ -306,6 +339,173 @@ def split_runon(chunk: str) -> list[str]:
     return [" ".join(piece) for piece in pieces if piece]
 
 
+
+CURRENCY_WORDS = {"rupaye", "rupay", "rupee", "rupees", "rs", "rupiya", "rupiye", "rupaiye", "rupye", "rupaya", "inr"}
+RATE_LEAD = {"at", "rate", "bhav", "bhaav", "bhaw", "price", "daam", "dam"}
+TOTAL_LEAD = {"for", "total"}
+LEAD_GLUE = {"to", "hai", "is", "of", "ho", "set"}
+PER_WORDS = {"per", "prati", "har"}
+KA_WORDS = {"ka", "ki", "ke"}
+WALA_WORDS = {"wala", "wali", "wale"}
+_PRICE_WORDS = {
+    word: value
+    for word, value in {**NUMBER_WORDS}.items()
+    if value >= 1 and value == value.to_integral() and word not in {"a", "an", "single", "couple"}
+}
+_PRICE_WORDS.update(
+    {
+        "pachchis": Decimal(25), "pachis": Decimal(25), "pachees": Decimal(25), "tees": Decimal(30), "thirty": Decimal(30),
+        "chalis": Decimal(40), "chaalis": Decimal(40), "forty": Decimal(40), "pachas": Decimal(50), "pachaas": Decimal(50),
+        "fifty": Decimal(50), "sixty": Decimal(60), "sattar": Decimal(70), "seventy": Decimal(70), "assi": Decimal(80),
+        "eighty": Decimal(80), "nabbe": Decimal(90), "ninety": Decimal(90), "sau": Decimal(100), "hundred": Decimal(100),
+    }
+)
+_HUNDREDS = {"sau", "hundred"}
+_THOUSANDS = {"hazaar", "hazar", "thousand"}
+_RATE_TAIL_NOISE = ({"ke", "ki"}, {"hisaab", "hisab", "hisaabse"}, {"se"})
+
+
+def _price_number(tokens: list[str], i: int) -> tuple[Decimal, int] | None:
+    """A rupee amount at tokens[i]: 30, 12.5, "pachas", "do sau", "dedh sau", "ek hazaar"."""
+    if i >= len(tokens):
+        return None
+    token = tokens[i]
+    nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+    if re.fullmatch(r"\d+(?:\.\d+)?", token):
+        value = Decimal(token)
+        if nxt in _THOUSANDS:
+            return value * 1000, i + 2
+        return value, i + 1
+    if token in {"dedh", "derh", "dhedh"} and nxt in _HUNDREDS | _THOUSANDS:
+        return Decimal("1.5") * (100 if nxt in _HUNDREDS else 1000), i + 2
+    if token in {"dhai", "dhay", "dhaai"} and nxt in _HUNDREDS | _THOUSANDS:
+        return Decimal("2.5") * (100 if nxt in _HUNDREDS else 1000), i + 2
+    value = _PRICE_WORDS.get(token)
+    if value is None:
+        return None
+    if token not in _HUNDREDS and nxt in _HUNDREDS:
+        return value * 100, i + 2
+    if nxt in _THOUSANDS:
+        return value * 1000, i + 2
+    return value, i + 1
+
+
+def _match_price(tokens: list[str], i: int) -> tuple[int, dict] | None:
+    """A price expression starting at tokens[i]. Returns (end, info) or None.
+
+    kind "rate":  a per-unit rate. "milk at 30", "doodh 30 rupaye", "40 wala", "45 rupaye kilo".
+    kind "ka":    "100 ka atta", "maggi 14 ka". Billing decides: loose goods (kg, litre) read it
+                  as rupees' worth, packed goods (packet, piece) as the pack price.
+    kind "total": "2 milk for 60 rupees", "100 rupees worth of atta": the line total.
+    """
+    n = len(tokens)
+    j = i
+    kind: str | None = None
+    token = tokens[j]
+    if token in RATE_LEAD:
+        kind = "rate"
+        j += 1
+    elif token in TOTAL_LEAD:
+        kind = "total"
+        j += 1
+    if kind:
+        while j < n and tokens[j] in LEAD_GLUE:
+            j += 1
+    cur_before = j < n and tokens[j] in CURRENCY_WORDS
+    if cur_before:
+        j += 1
+    found = _price_number(tokens, j)
+    if found is None:
+        return None
+    value, j = found
+    cur_after = j < n and tokens[j] in CURRENCY_WORDS
+    if cur_after:
+        j += 1
+    currency = cur_before or cur_after
+    nxt = tokens[j] if j < n else ""
+    unit: str | None = None
+    explicit = kind
+    if (
+        nxt in PER_WORDS
+        and j + 2 < n
+        and re.fullmatch(r"\d+(?:\.\d+)?", tokens[j + 1])
+        and tokens[j + 2] in UNIT_MAP
+        and Decimal(tokens[j + 1]) > 0
+    ):
+        # "4 rupaye per 100 gram": the rate for one unit is value / 100.
+        value = value / Decimal(tokens[j + 1])
+        unit = UNIT_MAP[tokens[j + 2]]
+        kind, j = "rate", j + 3
+    elif nxt in PER_WORDS and j + 1 < n and (tokens[j + 1] in UNIT_MAP or tokens[j + 1] in {"ek", "one"}):
+        k = j + 1
+        if tokens[k] in {"ek", "one"} and k + 1 < n and tokens[k + 1] in UNIT_MAP:
+            k += 1
+        unit = UNIT_MAP.get(tokens[k])
+        if unit is None:
+            return None
+        kind, j = "rate", k + 1
+    elif nxt in KA_WORDS and currency and j + 1 < n and tokens[j + 1] in UNIT_MAP and tokens[j + 1] not in SHORT_UNITS:
+        unit = UNIT_MAP[tokens[j + 1]]
+        kind, j = "rate", j + 2
+    elif nxt in KA_WORDS:
+        kind, j = explicit or "ka", j + 1
+    elif nxt in WALA_WORDS:
+        kind, j = "rate", j + 1
+    elif nxt in UNIT_MAP and nxt not in SHORT_UNITS and currency:
+        unit = UNIT_MAP[nxt]
+        kind, j = "rate", j + 1
+    elif nxt in {"ek", "one"} and currency and j + 1 < n and tokens[j + 1] in UNIT_MAP:
+        unit = UNIT_MAP[tokens[j + 1]]
+        kind, j = "rate", j + 2
+    elif nxt == "worth":
+        kind, j = "total", j + 1
+        if j < n and tokens[j] == "of":
+            j += 1
+    elif kind:
+        if nxt in UNIT_MAP and not currency:
+            return None  # "for 2 kilo": a quantity, not a price
+    elif currency:
+        kind = "rate"
+    else:
+        return None
+    # "40 ka rate", "30 rupaye bhav"
+    if j < n and tokens[j] in RATE_LEAD - {"at"}:
+        j += 1
+    # "... ke hisaab se"
+    k = j
+    for group in _RATE_TAIL_NOISE:
+        if k < n and tokens[k] in group:
+            k += 1
+        else:
+            break
+    else:
+        j = k
+    return j, {"kind": kind, "value": value, "unit": unit}
+
+
+def extract_price(tokens: list[str]) -> tuple[list[str], dict | None]:
+    """Cut the first spoken price out of a chunk. Returns (remaining tokens, info or None)."""
+    for i in range(len(tokens)):
+        found = _match_price(tokens, i)
+        if found is not None:
+            end, info = found
+            return tokens[:i] + tokens[end:], info
+    return tokens, None
+
+
+def price_spans(tokens: list[str]) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    i = 0
+    while i < len(tokens):
+        found = _match_price(tokens, i)
+        if found is not None:
+            spans.append((i, found[0]))
+            i = found[0]
+        else:
+            i += 1
+    return spans
+
+
 def _cleanup_name(tokens: list[str]) -> str:
     while tokens and tokens[0] in EDGE_WORDS:
         tokens.pop(0)
@@ -320,7 +520,7 @@ def parse_chunk(original_chunk: str) -> dict | None:
     roman = re.sub(r"\s+", " ", roman).strip()
     if not roman:
         return None
-    tokens = roman.split()
+    tokens, price = extract_price(roman.split())
     qty: Decimal | None = None
     unit: str | None = None
     name_tokens: list[str] = []
@@ -330,6 +530,17 @@ def parse_chunk(original_chunk: str) -> dict | None:
         token = tokens[i]
         nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
         nxt_num = _number_value(nxt) if nxt else None
+        if token in PAV and nxt in PAV_UNITS and qty is None:
+            qty = Decimal("0.25")
+            unit = UNIT_MAP[nxt]
+            prev_was_number = False
+            i += 2
+            continue
+        if token in PAUNE and nxt in UNIT_MAP and nxt_num is None and qty is None:
+            qty = Decimal("0.75")
+            prev_was_number = True
+            i += 1
+            continue
         if token in SAWA and nxt_num is not None and qty is None:
             qty = nxt_num + Decimal("0.25")
             prev_was_number = True
@@ -396,6 +607,7 @@ def parse_chunk(original_chunk: str) -> dict | None:
         prev_was_number = False
         i += 1
     name = _cleanup_name(name_tokens)
+    heard = _short_heard(heard)
     if not name:
         if qty is not None:
             # A quantity with no item ("do kilo", "two"): ask which item.
@@ -404,7 +616,24 @@ def parse_chunk(original_chunk: str) -> dict | None:
     qty_given = qty is not None
     if qty is None:
         qty = Decimal(1)
-    return {"name": name, "qty": qty, "unit": unit, "heard": heard, "qty_given": qty_given}
+    out = {"name": name, "qty": qty, "unit": unit, "heard": heard, "qty_given": qty_given}
+    if price is not None:
+        if price["kind"] == "rate":
+            out["rate"] = price["value"]
+            out["rate_unit"] = price["unit"]
+        else:
+            out["amount"] = price["value"]
+            out["amount_kind"] = price["kind"]
+    return out
+
+
+HEARD_MAX = 120
+
+
+def _short_heard(heard: str) -> str:
+    """The words kept on a bill line. A 1,000-character rant is not stored 12 times over."""
+    heard = heard.strip()
+    return heard if len(heard) <= HEARD_MAX else heard[: HEARD_MAX - 1].rstrip() + "…"
 
 
 def parse_discount(text: str) -> dict | None:
@@ -654,7 +883,17 @@ def clean_stt(text: str) -> str:
     """Speech-to-text adds sentence punctuation ("पाँच प्रतिशत छूट।", "two maggi."). Drop it.
 
     Decimal points stay ("2.5 kilo"); abbreviations like "kg." lose their dot only."""
-    text = re.sub(r"[।!?;…]+", ", ", text or "")
+    text = text or ""
+    # Prices: "₹30", "milk @30", "atta 45/kg", "30rs" keep their meaning once symbols are dropped.
+    text = text.replace("₹", " rs ").replace("@", " at ")
+    text = re.sub(
+        r"(\d)\s*/\s*(kg|kgs|kilo|kilos|l|ltr|litre|liter|packet|pkt|piece|pc|dozen)\b",
+        r"\1 per \2",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(r"(\d)(rs|rupaye|rupees|rupee|rupay)\b", r"\1 \2", text, flags=re.I)
+    text = re.sub(r"[।!?;…]+", ", ", text)
     text = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", text)
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r"(\s*,)+", ",", text)
@@ -744,7 +983,64 @@ _LEAD_NEG_RE = re.compile(
 )
 
 
+LONG_INPUT_CHARS = 300
+
+
+def split_add_remove(text: str) -> tuple[str, list[str]] | None:
+    """"2 maggi daalo, atta hatao" -> ("2 maggi daalo", ["atta"]).
+
+    Only when the sentence really has both halves. A chunk with a remove verb removes.
+    A chunk with a quantity, a rate or an add verb adds. A bare name ("atta" in
+    "atta aur besan hatao") joins the remove next to it, so a plain remove list stays a remove.
+    """
+    if not REMOVE_RE.search(for_parse(text)):
+        return None
+    chunks = split_chunks(text)
+    if len(chunks) < 2:
+        return None
+    kinds: list[str] = []
+    for chunk in chunks:
+        roman = for_parse(chunk)
+        if REMOVE_RE.search(roman):
+            kinds.append("remove")
+            continue
+        parsed = parse_chunk(chunk)
+        if parsed and parsed.get("name") and (
+            parsed.get("qty_given") or ADD_VERB_RE.search(roman) or "rate" in parsed or "amount" in parsed
+        ):
+            kinds.append("add")
+        else:
+            kinds.append("bare")
+    for index, kind in enumerate(kinds):
+        if kind != "bare":
+            continue
+        after = kinds[index + 1] if index + 1 < len(kinds) else ""
+        before = kinds[index - 1] if index else ""
+        starts_with_verb = index > 0 and REMOVE_RE.match(for_parse(chunks[index - 1])) is not None
+        kinds[index] = "remove" if after == "remove" or (before == "remove" and starts_with_verb) else "add"
+    if "add" not in kinds or "remove" not in kinds:
+        return None
+    add_text = ", ".join(chunk for chunk, kind in zip(chunks, kinds) if kind == "add")
+    names: list[str] = []
+    for chunk, kind in zip(chunks, kinds):
+        if kind != "remove":
+            continue
+        piece = parse_chunk(_strip_action(chunk, "remove"))
+        if piece and piece.get("name"):
+            names.append(piece["name"])
+    if not names:
+        return None
+    return add_text, names
+
+
 def parse(text: str) -> dict:
+    out = _parse(text)
+    if len(clean_stt((text or "").strip())) > LONG_INPUT_CHARS and out.get("action") in {"add", "update", "remove"}:
+        out["long_input"] = True
+    return out
+
+
+def _parse(text: str) -> dict:
     raw = clean_stt((text or "").strip())
     if not raw:
         return {"action": "add", "items": []}
@@ -766,6 +1062,13 @@ def parse(text: str) -> dict:
     action = detect_action(raw)
     if action in {"query", "share", "clear"}:
         return {"action": action, "items": []}
+    if action == "remove":
+        mixed = split_add_remove(raw)
+        if mixed is not None:
+            added = parse(mixed[0])
+            if added.get("action") == "add" and added.get("items"):
+                added["remove"] = mixed[1]
+                return added
     body = _strip_action(raw, action)
     replace: list[str] = []
     if action in {"add", "update"}:

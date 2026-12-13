@@ -452,7 +452,6 @@ export function Reports() {
 
   const voice = useVoice({
     mode: config?.stt_provider === "browser" || !config ? "browser" : "server",
-    locale: lang === "en" ? "en-IN" : "hi-IN",
     onPartial: (text, meta) => {
       if (meta.final && text.trim()) void submitRef.current(text.trim());
     },
@@ -536,6 +535,20 @@ export function Reports() {
   const maxBar = Math.max(1, ...(report?.sales.buckets.map((row) => row.paise) ?? [1]));
   const pinned = thread.find((turn) => turn.id === pinnedId && turn.answer) ?? null;
   const highlight = pinned?.answer?.focus.highlight ?? [];
+  // Once a question has been asked, the chat input docks at the bottom of the Ask panel,
+  // just above the bottom nav, and only the conversation scrolls above it.
+  const docked = thread.length > 0;
+  const threadBoxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!docked) return;
+    const box = threadBoxRef.current;
+    if (!box) return;
+    const frame = window.requestAnimationFrame(() => {
+      box.scrollTop = box.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [docked, thread, askOpen, busy, missed, voice.active]);
 
   return (
     <div ref={pageRef} className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto px-4 pb-28 md:px-6" data-testid="reports-page">
@@ -645,10 +658,10 @@ export function Reports() {
           data-testid="ask-panel"
           aria-labelledby="ask-title"
           aria-hidden={!askOpen}
-          className={`motion-reduce:transition-none max-md:fixed max-md:inset-x-3 max-md:bottom-[84px] max-md:top-auto max-md:z-40 max-md:max-h-[46dvh] max-md:overflow-y-auto max-md:rounded-[28px] max-md:bg-[#f4efe6] max-md:p-3 max-md:shadow-paper max-md:transition-transform max-md:duration-300 max-md:ease-out md:sticky md:top-3 md:max-h-[calc(100dvh-8.5rem)] md:shrink-0 md:overflow-x-hidden md:overflow-y-auto md:transition-[width] md:duration-300 md:ease-out ${askOpen ? "max-md:translate-y-0 md:w-[400px]" : "pointer-events-none max-md:translate-y-[120%] md:w-0"}`}
+          className={`motion-reduce:transition-none max-md:fixed max-md:inset-x-3 ${docked ? "" : "max-md:bottom-[84px]"} max-md:top-auto max-md:z-40 max-md:max-h-[46dvh] ${docked ? "max-md:bottom-[calc(70px+env(safe-area-inset-bottom))] max-md:flex max-md:flex-col max-md:overflow-hidden max-md:pb-[26px]" : "max-md:overflow-y-auto"} max-md:rounded-[28px] max-md:bg-[#f4efe6] max-md:p-3 max-md:shadow-paper max-md:transition-transform max-md:duration-300 max-md:ease-out ${docked ? "md:fixed md:bottom-[72px] md:right-[max(1.5rem,calc((100vw-1180px)/2+1.5rem))] md:top-[86px] md:z-30 md:flex md:flex-col md:overflow-hidden md:bg-[#f4efe6] md:pb-[26px]" : "md:sticky md:top-3 md:max-h-[calc(100dvh-8.5rem)] md:overflow-y-auto"} md:shrink-0 md:overflow-x-hidden md:transition-[width] md:duration-300 md:ease-out ${askOpen ? "max-md:translate-y-0 md:w-[400px]" : "pointer-events-none max-md:translate-y-[120%] md:w-0"}`}
         >
-          <div className="flex min-w-0 flex-col gap-3 md:w-[400px] md:pr-1">
-            <div className="flex items-start justify-between gap-2">
+          <div className={`flex min-w-0 flex-col gap-3 md:w-[400px] md:pr-1 ${docked ? "min-h-0 flex-1 md:pl-3" : ""}`}>
+            <div className={`flex items-start justify-between gap-2 ${docked ? "shrink-0" : ""}`} data-ask-head>
               <div>
                 <h2 id="ask-title" className="text-[22px] font-semibold tracking-tight">{t.askTitle}</h2>
                 <p className="mt-1 text-[13px] leading-snug text-ink-soft">{t.askBody}</p>
@@ -664,7 +677,11 @@ export function Reports() {
                 {t.collapse}
               </button>
             </div>
-            <div className="flex flex-col gap-3">
+            <div
+              ref={threadBoxRef}
+              data-testid="ask-thread"
+              className={`flex flex-col gap-3 ${docked ? "min-h-0 flex-1 overflow-y-auto overscroll-contain pb-1 md:pr-1" : ""}`}
+            >
               {thread.map((turn) => (
                 <div key={turn.id} className="flex flex-col gap-2">
                   <div className="max-w-[92%] self-end rounded-[18px] rounded-br-md bg-ink px-3.5 py-2.5 text-[15px] font-medium text-cream" data-testid="ask-bubble">
@@ -680,14 +697,16 @@ export function Reports() {
               ))}
             </div>
             {voice.active ? (
-              <p className="flex items-center gap-2 text-[13px] font-semibold text-ink" data-testid="ask-hearing">
+              <p className={`flex items-center gap-2 ${docked ? "shrink-0" : ""} text-[13px] font-semibold text-ink`} data-testid="ask-hearing">
                 <Waveform />
                 {t.hearing}
               </p>
             ) : null}
-            {missed ? <p className="text-[13px] text-[#8C2F28]">{t.missed}</p> : null}
+            {missed ? <p className={`text-[13px] text-[#8C2F28] ${docked ? "shrink-0" : ""}`}>{t.missed}</p> : null}
             <form
-              className="flex items-center gap-2 rounded-full bg-white p-1.5 pl-3.5 shadow-paper"
+              data-testid="ask-form"
+              data-docked={docked ? "1" : "0"}
+              className={`flex items-center gap-2 rounded-full bg-white p-1.5 pl-3.5 shadow-paper ${docked ? "shrink-0" : ""}`}
               onSubmit={(event) => {
                 event.preventDefault();
                 void submit(draft);
@@ -715,6 +734,7 @@ export function Reports() {
             </form>
           </div>
         </aside>
+        {docked && askOpen ? <div aria-hidden className="hidden md:block md:w-[400px] md:shrink-0" data-testid="ask-dock-space" /> : null}
       </div>
       <div ref={spacerRef} aria-hidden className="shrink-0" data-testid="reports-spacer" />
     </div>
