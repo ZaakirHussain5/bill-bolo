@@ -56,6 +56,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "clear": {"en": "New bill started", "hinglish": "Naya bill shuru", "hi": "नया बिल शुरू"},
     "which": {"en": "Which one?", "hinglish": "Kaunsa wala?", "hi": "कौन सा वाला?"},
     "updated": {"en": "{name} set to {qty}", "hinglish": "{name} {qty} kar diya", "hi": "{name} {qty} कर दिया"},
+    "updated_n": {"en": "Updated {n} items", "hinglish": "{n} cheezein badal di", "hi": "{n} चीज़ें बदल दीं"},
     "removed": {"en": "Removed {name}", "hinglish": "{name} hata diya", "hi": "{name} हटा दिया"},
     "unknown": {
         "en": "{name} is not in the catalogue",
