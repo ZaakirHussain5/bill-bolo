@@ -64,6 +64,10 @@ CASES = [
     (A2, "add 2 kilo atta", {ATTA: ("4", "kg")}),
     (A2, "दो किलो आटा और बढ़ाओ", {ATTA: ("4", "kg")}),
     ([], "do kilo pyaaz aur ek kilo tamatar", {"Onion": ("2", "kg"), "Tomato": ("1", "kg")}),
+    ([], "2 parle G, 1 packet rice, no I don\'t want Parle G", {"Sona Masoori Rice": ("1", "kg")}),
+    ([], "2 parle G, 1 packet rice, Parle G nahi chahiye", {"Sona Masoori Rice": ("1", "kg")}),
+    (["2 parle G", "1 packet rice"], "no I don\'t want Parle G", {"Sona Masoori Rice": ("1", "kg")}),
+    (["2 parle G", "1 packet rice"], "Parle G mat do", {"Sona Masoori Rice": ("1", "kg")}),
 ]
 
 # Held out: written after the prompt was tuned, none of these are prompt examples.
@@ -89,6 +93,9 @@ HOLDOUT = [
     ([], "ek kilo dragon fruit 250 rupaye", {"Dragon Fruit": ("1", "kg", "250.00")}),
     (A2, "customer ka naam Ramesh hai", "customer"),
     (A2M3, "atta 3 kilo kar do aur maggi do aur", {ATTA: ("3", "kg"), MAGGI: ("5", "packet")}),
+    ([], "2 Parle G, 1 packet rice, I don\'t want Parle G", {"Sona Masoori Rice": ("1", "kg")}),
+    (["2 parle G", "1 packet rice"], "पारले जी मत दो", {"Sona Masoori Rice": ("1", "kg")}),
+    (["2 parle G", "1 packet rice"], "no, only 1 Parle G", {PARLE: ("1", "packet"), "Sona Masoori Rice": ("1", "kg")}),
 ]
 
 
