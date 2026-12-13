@@ -222,6 +222,17 @@ def _line_at(payload: dict, index: int) -> dict:
     return lines[index]
 
 
+def _check_unit_qty(qty: str, unit: str | None) -> None:
+    """The same per-unit ceiling as the bill screen (e.g. 1000 kg, 10000 pieces)."""
+    from app.guardrails import max_qty
+    from app.i18n import t, unit_word
+
+    if D(qty) > max_qty(unit):
+        limit = max_qty(unit)
+        text = format(limit, "f")
+        raise DraftError(t("qty_too_big", max=text, unit=unit_word(unit)).replace("  ", " "))
+
+
 def edit_line(payload: dict, index: int, changes: dict) -> dict:
     payload = _copy.deepcopy(payload)
     line = _line_at(payload, index)
@@ -229,6 +240,8 @@ def edit_line(payload: dict, index: int, changes: dict) -> dict:
         line["qty"] = _qty(changes["qty"])
     if changes.get("unit") is not None:
         line["unit"] = _unit(changes["unit"])
+    if changes.get("qty") is not None or changes.get("unit") is not None:
+        _check_unit_qty(str(line.get("qty") or "1"), line.get("unit"))
     if changes.get("unit_price") is not None:
         line["unit_price"] = _rate(changes["unit_price"])
     if changes.get("gst_rate") is not None:
@@ -273,7 +286,9 @@ def add_item(payload: dict, item, qty) -> dict:
     if item is None or not getattr(item, "active", 1):
         raise DraftError("That item is not in the catalogue")
     payload = _copy.deepcopy(payload)
-    _put(payload, _item_line(item, _qty(qty if qty is not None else "1")))
+    clean = _qty(qty if qty is not None else "1")
+    _check_unit_qty(clean, getattr(item, "unit", None))
+    _put(payload, _item_line(item, clean))
     return payload
 
 

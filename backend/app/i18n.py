@@ -142,6 +142,61 @@ MESSAGES: dict[str, dict[str, str]] = {
         "hinglish": "Discount hata diya",
         "hi": "छूट हटा दी",
     },
+    "confirm_discount_full": {
+        "en": "A full 100% discount? Say yes to apply it.",
+        "hinglish": "Poora 100% discount? Haan bolo to lagaun.",
+        "hi": "पूरा 100% छूट? हाँ बोलिए तो लगाऊँ।",
+    },
+    "confirm_discount_percent": {
+        "en": "{n}% discount is a big discount. Say yes to apply it.",
+        "hinglish": "{n}% discount kaafi zyada hai. Haan bolo to lagaun.",
+        "hi": "{n}% छूट काफ़ी ज़्यादा है। हाँ बोलिए तो लगाऊँ।",
+    },
+    "confirm_discount_flat": {
+        "en": "₹{n} discount is a big part of this bill. Say yes to apply it.",
+        "hinglish": "₹{n} discount bill ka bada hissa hai. Haan bolo to lagaun.",
+        "hi": "₹{n} की छूट बिल का बड़ा हिस्सा है। हाँ बोलिए तो लगाऊँ।",
+    },
+    "discount_not_applied": {
+        "en": "Okay, no discount applied",
+        "hinglish": "Theek hai, discount nahi lagaya",
+        "hi": "ठीक है, छूट नहीं लगाई",
+    },
+    "discount_over_bill": {
+        "en": "The discount can't be more than the bill total of ₹{n}.",
+        "hinglish": "Discount bill ke kul ₹{n} se zyada nahi ho sakta.",
+        "hi": "छूट बिल के कुल ₹{n} से ज़्यादा नहीं हो सकती।",
+    },
+    "confirm_qty": {
+        "en": "{qty} {name}? That's a lot. Say yes to add it.",
+        "hinglish": "{qty} {name}? Bahut zyada hai. Haan bolo to jodun.",
+        "hi": "{qty} {name}? बहुत ज़्यादा है। हाँ बोलिए तो जोड़ूँ।",
+    },
+    "qty_not_added": {
+        "en": "Okay, {name} not added",
+        "hinglish": "Theek hai, {name} nahi joda",
+        "hi": "ठीक है, {name} नहीं जोड़ा",
+    },
+    "qty_negative": {
+        "en": "Quantity can't be negative. Please say how many to add.",
+        "hinglish": "Quantity minus mein nahi ho sakti. Kitna jodna hai, woh boliye.",
+        "hi": "मात्रा ऋणात्मक नहीं हो सकती। कितना जोड़ना है, वह बोलिए।",
+    },
+    "qty_zero_none": {
+        "en": "Zero {name}? It isn't on the bill. Say how many to add.",
+        "hinglish": "Zero {name}? Yeh bill mein nahi hai. Kitna jodna hai, woh boliye.",
+        "hi": "शून्य {name}? यह बिल में नहीं है। कितना जोड़ना है, वह बोलिए।",
+    },
+    "qty_zero_manual": {
+        "en": "Quantity must be more than zero. Use remove to delete the item.",
+        "hinglish": "Quantity zero se zyada honi chahiye. Item hatane ke liye remove dabaiye.",
+        "hi": "मात्रा शून्य से ज़्यादा होनी चाहिए। सामान हटाने के लिए remove दबाइए।",
+    },
+    "qty_too_big": {
+        "en": "Quantity is too large. The most is {max} {unit}.",
+        "hinglish": "Quantity bahut zyada hai. Zyada se zyada {max} {unit}.",
+        "hi": "मात्रा बहुत ज़्यादा है। ज़्यादा से ज़्यादा {max} {unit}।",
+    },
 }
 
 _UNIT_WORDS = {
