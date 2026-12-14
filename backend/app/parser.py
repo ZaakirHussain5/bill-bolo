@@ -135,7 +135,7 @@ FILLER_RE = re.compile(
     r"\b(i want|i need|i d like|i would like|give me|can i have|can i get|add|also|some|more|"
     r"daalo|daal do|daal de|dal do|dalo|jod do|jodo|jod de|joda do|joda de|joda|include|"
     r"mujhe|mujhko|humko|humein|chahiye|chaiye|please|pls|ji|bhaiya|bhai|"
-    r"dena|lena|lelo|bas|sirf|de do|dedo|kar do|kardo|kar de|karde|kar dijiye|kar dijie|"
+    r"dena|lena|lelo|bas|sirf|only|de do|dedo|kar do|kardo|kar de|karde|kar dijiye|kar dijie|"
     r"um|umm|uh|uhh|hmm|erm|matlab|haan|acha|accha|achha|achcha|arre|arey|yaar|"
     r"ok|okay|yes|theek hai|i mean|you know)\b"
 )
@@ -1121,6 +1121,137 @@ def split_add_remove(text: str) -> tuple[str, list[str]] | None:
     return add_text, names
 
 
+# --- Retractions: "no I don't want Parle G", "Parle G mat do", "not Parle G" -------------------------
+# A clause that says an item is not wanted becomes "<item> hatao", so the existing remove path
+# handles it (standalone, or mixed with adds in the same utterance).
+_RETRACT_LEAD = r"(?:(?:no|nope|nahi|nahin|nai|sorry|actually|wait|arre|please|and|aur)\s+)*"
+_DONT_WANT_RE = re.compile(
+    r"^" + _RETRACT_LEAD +
+    r"(?:(?:i|we)\s+)?(?:don['\u2019\s]?t|dont|do\s+not|doesn\s*t|does\s+not)\s+(?:want|need)\s+(?:to\s+(?:buy|add)\s+)?(?:any\s+|the\s+)?(?P<name>.+)$"
+)
+_DONT_ADD_RE = re.compile(
+    r"^" + _RETRACT_LEAD + r"(?:(?:i|we)\s+)?(?:don['\u2019\s]?t|dont|do\s+not)\s+(?:add|include|put)\s+(?:any\s+|the\s+)?(?P<name>.+)$"
+)
+_NOT_LEAD_RE = re.compile(r"^not\s+(?:the\s+)?(?P<name>.+)$")
+_NO_LEAD_RE = re.compile(r"^(?:no|nope)\s+(?:the\s+)?(?P<name>.+)$")
+_NAHI_LEAD_RE = re.compile(r"^(?:nahi|nahin|nai)\s+(?P<name>.+)$")
+_SKIP_RE = re.compile(r"^(?:skip|cancel)\s+(?:the\s+)?(?P<name>.+)$")
+_MAT_TAIL_RE = re.compile(
+    r"^(?P<name>.+?)\s+(?:mat|nahi|nahin|nai)\s+(?:do|dena|dijiye|dijie|lena|daalo|dalo|daalna|chahiye|chaiye|chahie)$"
+)
+_MAT_ONLY_TAIL_RE = re.compile(r"^(?P<name>.+?)\s+mat\s+(?:karo|kar|lo)$")
+_NAHI_TAIL_RE = re.compile(r"^(?P<name>.+?)\s+(?:nahi|nahin|nai)(?:\s+(?:ji|please|bhaiya))?$")
+_CANCEL_TAIL_RE = re.compile(r"^(?P<name>.+?)\s+(?:cancel|cancell|kainsal|kensal)(?:\s+(?:karo|kar\s+do|kardo|kar\s+de|kar\s+dena|kar\s+dijiye|kar))?$")
+_NO_LEAD_SKIP = {"discount", "problem", "issue", "thanks", "thank", "worries", "need", "more", "one", "gst", "customer"}
+_RETRACT_NAME_STRIP = re.compile(r"^(?:(?:any|the|ko|wala|wali|please|mujhe|mujhko|humein|humko)\s+)+|\s+(?:ko|wala|wali|please|ji|bhaiya)$")
+_QTY_CORRECTION_WORDS = {"only", "sirf", "bas", "just", "make", "it", "instead"}
+
+
+def _retraction_name(name: str) -> str | None:
+    name = " ".join(name.split())
+    prev = None
+    while prev != name:
+        prev = name
+        name = _RETRACT_NAME_STRIP.sub("", name).strip()
+    if not name:
+        return None
+    words = name.split()
+    if any(_number_value(w) is not None for w in words) or any(w in _QTY_CORRECTION_WORDS for w in words):
+        return None  # "no, only 1 Parle G" / "no 2 parle g": a quantity correction, not a retraction
+    if words[0] in _NO_LEAD_SKIP or name in {"it", "that", "this", "them"}:
+        return None
+    if not any(ch.isalpha() for ch in name):
+        return None
+    return name
+
+
+def retraction_target(chunk: str) -> str | None:
+    """The item a clause retracts ("no I don't want Parle G" -> "parle g"), or None."""
+    roman = for_parse(chunk)
+    if not roman:
+        return None
+    for pattern in (_DONT_WANT_RE, _DONT_ADD_RE, _MAT_TAIL_RE, _MAT_ONLY_TAIL_RE, _CANCEL_TAIL_RE, _NOT_LEAD_RE,
+                    _NO_LEAD_RE, _NAHI_LEAD_RE, _SKIP_RE, _NAHI_TAIL_RE):
+        m = pattern.match(roman)
+        if not m:
+            continue
+        name = _retraction_name(m.group("name"))
+        if name is None:
+            return None
+        if pattern in (_NAHI_TAIL_RE, _NAHI_LEAD_RE) and name in _NOT_WANTED:
+            return None
+        return name
+    return None
+
+
+_CLAUSE_SPLIT_RE = re.compile(r"(\s*(?:,|&|\||।)\s*|\s+aur\s+|\s+and\s+|\s+plus\s+|\s+और\s+)", re.I)
+
+
+# Speech-to-text often writes no punctuation at all. A retraction that starts with one of these
+# phrases is still its own clause, so start a new clause in front of it.
+_RUNON_RETRACT_RE = re.compile(
+    r"(?<=\S)\s+(?P<phrase>(?:(?:no|nope|nahi|nahin)\s*,?\s+)?(?:(?:i|we)\s+)?(?:don['\u2019\s]?t|dont|do\s+not)\s+(?:want|need|add|include)\b"
+    r"|(?:remove|delete|cancel)\s+(?!karo\b|kar\b|kardo\b|kar\s+do\b)\S)",
+    re.I,
+)
+_TRAILING_NO_RE = re.compile(r"(?:^|\s)(?:no|nope)$", re.I)
+
+
+def _split_runon_retractions(text: str) -> str:
+    out = []
+    pos = 0
+    for m in _RUNON_RETRACT_RE.finditer(text):
+        if m.start() < pos:
+            continue
+        phrase = m.group("phrase")
+        if not REMOVE_RE.match(for_parse(phrase)) and retraction_target(text[m.start("phrase"):]) is None:
+            continue  # "don't want it", "cancel karo": not a named retraction
+        before = text[pos:m.start()]
+        # Already a clause boundary just before, or nothing said yet: leave it.
+        if not before.strip(" ,") or text[:m.start()].rstrip().endswith((",", "|", "।")):
+            continue
+        # "I don't want Parle G": the subject or a leading "no" belongs to the retraction itself.
+        if re.fullmatch(r"(?:(?:no|nope|nahi|nahin)\s*,?\s*)?(?:i|we)?\s*", for_parse(before)):
+            continue
+        out.append(before)
+        out.append(", ")
+        pos = m.start()
+    out.append(text[pos:])
+    return "".join(out)
+
+
+# "1 packet rice. No, I don't want Parle G." A full stop is dropped by clean_stt, so turn it into a
+# comma first, but only when what follows is a retraction. Elsewhere a full stop still becomes a space.
+_SENTENCE_BEFORE_RETRACT_RE = re.compile(
+    r"(?<=\w)\.\s+(?=(?:(?:no|nope|nahi|nahin|nahiं)\s*,?\s*)?(?:(?:i|we)\s+)?(?:don['\u2019\s]?t|dont|do\s+not)\s+(?:want|need|add|include)\b"
+    r"|(?:no|nope|nahi|nahin)\s*,"
+    r"|(?:remove|delete|cancel|skip|not)\s+\S"
+    r"|\S+(?:\s+\S+){0,3}?\s+(?:nahi|nahin|mat)\s+(?:chahiye|chaiye|do|dena|dijiye)\b"
+    r"|\S+(?:\s+\S+){0,3}?\s+(?:hatao|hata\s+do|nikaal\s+do|nikal\s+do)\b"
+    r"|\S+(?:\s+\S+){0,3}?\s+cancel\s+kar)",
+    re.I,
+)
+
+
+def sentence_breaks_before_retractions(text: str) -> str:
+    return _SENTENCE_BEFORE_RETRACT_RE.sub(", ", text or "")
+
+
+def rewrite_retractions(text: str) -> str:
+    text = _split_runon_retractions(text)
+    parts = _CLAUSE_SPLIT_RE.split(text)
+    changed = False
+    for i in range(0, len(parts), 2):
+        target = retraction_target(parts[i])
+        if target:
+            if i >= 2 and _TRAILING_NO_RE.search(for_parse(parts[i - 2])):
+                stripped = _TRAILING_NO_RE.sub("", parts[i - 2].rstrip())
+                parts[i - 2] = stripped if stripped.strip(" ,") else ""
+            parts[i] = f"{target} hatao"
+            changed = True
+    return "".join(parts) if changed else text
+
+
 def parse(text: str) -> dict:
     out = _parse(text)
     if len(clean_stt((text or "").strip())) > LONG_INPUT_CHARS and out.get("action") in {"add", "update", "remove"}:
@@ -1129,9 +1260,10 @@ def parse(text: str) -> dict:
 
 
 def _parse(text: str) -> dict:
-    raw = clean_stt((text or "").strip())
+    raw = clean_stt(sentence_breaks_before_retractions((text or "").strip()))
     if not raw:
         return {"action": "add", "items": []}
+    raw = rewrite_retractions(raw)
     found = split_discount(raw)
     if found is not None:
         discount, rest = found

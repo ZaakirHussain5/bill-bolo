@@ -510,23 +510,28 @@ def _apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = 
         db.flush()
         return {"bill": bill, "effects": effects, "speech": _speech(action, effects, bill), "action": action}
 
-    for name in parsed.get("replace") or []:
-        gone = find_bill_line(name, list(bill.lines), by_id)
-        if gone is not None:
+    def _remove_named() -> None:
+        # Runs after the adds of the same utterance, so "2 parle G, 1 packet rice, no I don't want Parle G"
+        # (or "..., Parle G hatao") removes the Parle-G that was just added.
+        for name in parsed.get("replace") or []:
+            gone = find_bill_line(name, list(bill.lines), by_id)
+            if gone is not None:
+                effects.append({"type": "removed", "name": gone.name, "heard": name, "line_id": gone.id})
+                bill.lines.remove(gone)
+                db.delete(gone)
+        for name in parsed.get("remove") or []:
+            # "2 maggi daalo, atta hatao": the remove half of a mixed sentence.
+            gone = find_bill_line(name, list(bill.lines), by_id)
+            if gone is None:
+                effects.append({"type": "not_found", "name": _display_name(name), "heard": name})
+                continue
             effects.append({"type": "removed", "name": gone.name, "heard": name, "line_id": gone.id})
             bill.lines.remove(gone)
             db.delete(gone)
-    for name in parsed.get("remove") or []:
-        # "2 maggi daalo, atta hatao": the remove half of a mixed sentence.
-        gone = find_bill_line(name, list(bill.lines), by_id)
-        if gone is None:
-            effects.append({"type": "not_found", "name": _display_name(name), "heard": name})
-            continue
-        effects.append({"type": "removed", "name": gone.name, "heard": name, "line_id": gone.id})
-        bill.lines.remove(gone)
-        db.delete(gone)
+
     for entry in items:
         _add_or_ask(db, bill, catalogue, entry, effects, by_id)
+    _remove_named()
     if action == "add" and parsed.get("discount"):
         # "do kilo atta, 10 percent discount": the items above, then the bill discount.
         try:

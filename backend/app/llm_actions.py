@@ -88,7 +88,7 @@ _VARIANT_FIELDS = {
     "unknown_item": ["name", "qty", "unit", "rate", "rate_unit"],
     "set_qty": ["line_id", "item_id", "qty", "unit"],
     "change_qty_by": ["line_id", "item_id", "delta", "unit"],
-    "remove": ["line_id", "item_id"],
+    "remove": ["line_id", "item_id", "name"],
     "swap": ["line_id", "to_item_id", "to_name", "qty", "unit"],
     "set_rate": ["line_id", "item_id", "rate", "rate_unit"],
     "set_discount": ["discount_kind", "discount_value"],
@@ -129,7 +129,7 @@ Action fields (each action type has only its own fields; use null for a field th
 - set_qty: set a bill line to an absolute quantity. line_id (preferred) or item_id, qty, unit if said.
   qty 0 means remove.
 - change_qty_by: relative change of a bill line. line_id, delta (+2 or -1), unit if said.
-- remove: remove a bill line. line_id.
+- remove: remove a bill line. line_id if the line is on the bill; if the item is added earlier in the SAME utterance ("2 parle g, 1 packet rice, no I don't want parle g"), there is no line_id yet, so give item_id and name instead and line_id null.
 - swap: replace one bill line with another item. line_id (the old one), to_item_id (or to_name if not in the
   catalogue), qty only if a new quantity was said.
 - set_rate: the price said aloud for an item ON THE BILL, without a quantity change. line_id or item_id, rate, rate_unit.
@@ -155,7 +155,9 @@ Rules:
 4. Plain sales add: "do kilo atta", "2 maggi", "ek doodh aur ek parle g". Several items give several actions in order.
 5. Corrections: "nahi, do milk" / "no, make it two" / "sorry 3 nahi 2" set the quantity of the line just
    mentioned or the LAST bill line. "atta nahi besan" / "change atta to besan" / "atta ki jagah besan" is swap.
-   "X hatao / remove X / X nikaal do / X cancel" is remove. "2 maggi daalo, atta hatao" is add then remove.
+   "X hatao / remove X / X nikaal do / X cancel" is remove. A retraction is also remove: "no I don't want X",
+   "don't want X", "not X", "no X", "X nahi chahiye", "X mat do", "X cancel karo", "nahi X", and the
+   Devanagari forms. When the retracted item was added earlier in the same utterance, still output remove for it. "2 maggi daalo, atta hatao" is add then remove.
    A pronoun ("it", "isko", "ise", "that") means the last bill line, which is the LAST element of the bill list.
 6. Mixed sentences: "set atta to 10 and add 2 maggi" -> set_qty atta 10, then add maggi 2 (an add, even if maggi
    is on the bill).
@@ -533,7 +535,14 @@ def plan(acts: list[dict], bill: Bill, catalogue: list[Item], by_id: dict, text:
         elif kind == "remove":
             line = _line(bill, act, by_id)
             if line is None:
-                steps.append({"_effect": {"type": "not_found", "name": act.get("name") or "", "heard": heard}})
+                # The line may be added earlier in this same utterance: look it up when the step runs.
+                item = _item(act, by_id, catalogue)
+                name = item.name if item is not None else (act.get("name") or "")
+                if name and any(step.get("action") in {"add", "update"} for step in steps):
+                    steps.append({"action": "remove", "items": [{"name": name, "qty": Decimal(1), "unit": None, "heard": heard}],
+                                  "_later": True, "_item_id": item.id if item is not None else None})
+                    continue
+                steps.append({"_effect": {"type": "not_found", "name": name, "heard": heard}})
                 continue
             steps.append({"action": "remove", "items": [{"name": line.name, "qty": Decimal(1), "unit": None, "heard": heard, "_line_id": line.id}]})
         elif kind == "swap":
@@ -624,6 +633,21 @@ def execute(db: Session, bill: Bill, steps: list[dict], text: str) -> dict:
             kinds.append("gst")
             continue
         parsed = dict(step)
+        if parsed.pop("_later", False):
+            # "2 parle G, 1 packet rice, remove Parle G": find the line on the bill as it is now.
+            item_id = parsed.pop("_item_id", None)
+            name = (parsed.get("items") or [{}])[0].get("name") or ""
+            line = None
+            if item_id is not None:
+                found = [ln for ln in bill.lines if ln.item_id == item_id]
+                line = found[-1] if found else None
+            if line is None and name:
+                line = find_bill_line(name, list(bill.lines), {it.id: it for it in db.scalars(select(Item)).all()})
+            if line is None:
+                effects.append({"type": "not_found", "name": name, "heard": name})
+                kinds.append("remove")
+                continue
+            parsed["items"] = [{"name": line.name, "qty": Decimal(1), "unit": None, "heard": line.name}]
         # Address the exact line: a unique name for the moment the step runs.
         parsed["items"] = [{k: v for k, v in entry.items() if k != "_line_id"} for entry in parsed.get("items") or []]
         result = apply_parsed(db, bill, parsed, None, text)
