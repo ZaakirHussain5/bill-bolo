@@ -358,6 +358,13 @@ _PRICE_WORDS.update(
         "chalis": Decimal(40), "chaalis": Decimal(40), "forty": Decimal(40), "pachas": Decimal(50), "pachaas": Decimal(50),
         "fifty": Decimal(50), "sixty": Decimal(60), "sattar": Decimal(70), "seventy": Decimal(70), "assi": Decimal(80),
         "eighty": Decimal(80), "nabbe": Decimal(90), "ninety": Decimal(90), "sau": Decimal(100), "hundred": Decimal(100),
+        "paintalis": Decimal(45), "pentalis": Decimal(45), "paintalees": Decimal(45), "fortyfive": Decimal(45),
+        "ikkis": Decimal(21), "baees": Decimal(22), "teis": Decimal(23), "chaubis": Decimal(24),
+        "chhabbis": Decimal(26), "sattais": Decimal(27), "atthais": Decimal(28), "untees": Decimal(29),
+        "iktees": Decimal(31), "battis": Decimal(32), "paintis": Decimal(35), "chhattis": Decimal(36),
+        "saintees": Decimal(37), "adtis": Decimal(38), "untalis": Decimal(39),
+        "iktalis": Decimal(41), "bayalis": Decimal(42), "chavalis": Decimal(44),
+        "chhiyalis": Decimal(46), "saintalis": Decimal(47), "adtalis": Decimal(48), "unchas": Decimal(49),
     }
 )
 _HUNDREDS = {"sau", "hundred"}
@@ -1143,7 +1150,9 @@ _MAT_ONLY_TAIL_RE = re.compile(r"^(?P<name>.+?)\s+mat\s+(?:karo|kar|lo)$")
 _NAHI_TAIL_RE = re.compile(r"^(?P<name>.+?)\s+(?:nahi|nahin|nai)(?:\s+(?:ji|please|bhaiya))?$")
 _CANCEL_TAIL_RE = re.compile(r"^(?P<name>.+?)\s+(?:cancel|cancell|kainsal|kensal)(?:\s+(?:karo|kar\s+do|kardo|kar\s+de|kar\s+dena|kar\s+dijiye|kar))?$")
 _NO_LEAD_SKIP = {"discount", "problem", "issue", "thanks", "thank", "worries", "need", "more", "one", "gst", "customer"}
-_RETRACT_NAME_STRIP = re.compile(r"^(?:(?:any|the|ko|wala|wali|please|mujhe|mujhko|humein|humko)\s+)+|\s+(?:ko|wala|wali|please|ji|bhaiya)$")
+_RETRACT_NAME_STRIP = re.compile(
+    r"^(?:(?:any|the|ko|wala|wali|please|mujhe|mujhko|humein|humko|nahi|nahin|nai|no)\s+)+|\s+(?:ko|wala|wali|please|ji|bhaiya)$"
+)
 _QTY_CORRECTION_WORDS = {"only", "sirf", "bas", "just", "make", "it", "instead"}
 
 
@@ -1252,6 +1261,83 @@ def rewrite_retractions(text: str) -> str:
     return "".join(parts) if changed else text
 
 
+_CANCEL_ONLY = re.compile(
+    r"^(?:(?:bill|order)\s+)?(?:cancel|cancelled|cancel karo|cancel kar do|rehne do|rehne de|chhod do|chhodo)(?:\s+(?:bill|order|karo|kar do))?$"
+)
+
+
+def _whole_bill_cancel(text: str) -> bool:
+    """"do kilo atta, rehne do" or "do kilo atta, cancel" drops the whole note."""
+    chunks = [for_parse(piece) for piece in split_chunks(text) if for_parse(piece)]
+    if not chunks:
+        return False
+    if len(chunks) == 1:
+        return bool(_CANCEL_ONLY.match(chunks[0]))
+    return bool(_CANCEL_ONLY.match(chunks[-1])) and any(parse_chunk(piece) for piece in split_chunks(text)[:-1])
+
+
+def _apply_bare_qty_correction(raw_chunks: list[str], items: list[dict]) -> list[dict]:
+    """"paanch ande, nahi chhe" sets the previous item to 6."""
+    if len(items) < 2:
+        return items
+    last = items[-1]
+    if last.get("name") or not last.get("qty_given"):
+        return items
+    lead = for_parse(raw_chunks[-1] if raw_chunks else "")
+    if not re.match(r"^(?:nahi|nahin|nai|no|nope)\b", lead) and not re.fullmatch(r"\d+(?:\.\d+)?", lead):
+        # The chunk list can be shorter than the item list after empty parses. Check the heard words.
+        heard = for_parse(str(last.get("heard") or ""))
+        if not re.fullmatch(r"(?:nahi|nahin|nai|no)?\s*\d+(?:\.\d+)?", heard) and _number_value(heard.split()[-1] if heard else "") is None:
+            return items
+    previous = items[-2]
+    if not previous.get("name"):
+        return items
+    previous["qty"] = last["qty"]
+    previous["qty_given"] = True
+    previous["heard"] = f"{previous.get('heard') or previous['name']} · {last.get('heard') or ''}".strip(" ·")
+    return items[:-1]
+
+
+def split_sale_customer(text: str) -> tuple[dict, str]:
+    """Pull a customer name, phone, or address out of a sale note. The rest stays a sale."""
+    original = (text or "").strip()
+    roman = for_parse(original)
+    fields: dict[str, str] = {}
+    phone = re.search(r"\b(?:phone|mobile|fon|mobail|number|nambar)\s*(?:\+?91\s*)?([6-9]\d{9})\b", roman)
+    if phone:
+        fields["phone"] = phone.group(1)
+    address = re.search(r"\b(?:address|pata|पता)\s+(.+?)(?=,|$|\b(?:phone|mobile|\d+\s*(?:kg|kilo))\b)", original, flags=re.I)
+    if address:
+        fields["address"] = address.group(1).strip(" ,.")[:160]
+    name = None
+    named = re.search(
+        r"(?:bill\s+for|for)\s+([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .]{1,40}?)(?=\s*,|\s+phone|\s+address|$)",
+        original,
+        flags=re.I,
+    )
+    if not named:
+        named = re.search(
+            r"^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .]{1,40}?)\s+(?:ke liye|के लिए)\b",
+            original,
+            flags=re.I,
+        )
+    if named:
+        name = named.group(1).strip(" ,.")
+        name = re.sub(r"\b(?:bill|banao)\b", "", name, flags=re.I).strip(" ,.")
+        if name and name.lower() not in {"bill", "the"}:
+            fields["name"] = name[:160]
+    if not fields:
+        return {}, original
+    rest = original
+    rest = re.sub(r"(?:bill\s+for|for)\s+[A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .]{1,40}", " ", rest, flags=re.I)
+    rest = re.sub(r"^[A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .]{1,40}?\s+(?:ke liye|के लिए)(?:\s+bill)?(?:\s+banao)?", " ", rest, flags=re.I)
+    rest = re.sub(r"\b(?:phone|mobile|fon|mobail|number|nambar)\s*(?:\+?91\s*)?[6-9]\d{9}\b", " ", rest, flags=re.I)
+    rest = re.sub(r"\b(?:address|pata|पता)\s+.+?(?=,|$)", " ", rest, flags=re.I)
+    rest = re.sub(r"\s*,\s*", ", ", rest)
+    rest = re.sub(r"\s+", " ", rest).strip(" ,")
+    return fields, rest
+
+
 def parse(text: str) -> dict:
     out = _parse(text)
     if len(clean_stt((text or "").strip())) > LONG_INPUT_CHARS and out.get("action") in {"add", "update", "remove"}:
@@ -1279,6 +1365,14 @@ def _parse(text: str) -> dict:
     customer = parse_customer(raw)
     if customer:
         return customer
+    sale_customer, rest = split_sale_customer(raw)
+    if sale_customer and rest:
+        parsed = _parse(rest)
+        if parsed.get("action") in {"add", "update", "remove"}:
+            parsed["customer"] = sale_customer
+            return parsed
+    if _whole_bill_cancel(raw):
+        return {"action": "clear", "items": []}
     action = detect_action(raw)
     if action in {"query", "share", "clear"}:
         return {"action": action, "items": []}
@@ -1296,6 +1390,28 @@ def _parse(text: str) -> dict:
         # "nahi, make it two lux soap" keeps its older correction path; a quantity word makes it a set command.
         set_items = parse_set_qty(raw)
         if set_items:
+            chunks = [piece for part in split_chunks(raw) for piece in split_runon(part)]
+            plain = []
+            for chunk in chunks:
+                if parse_set_qty_chunk(chunk) is not None:
+                    continue
+                roman = for_parse(chunk)
+                if SET_RE.search(roman) or CHANGE_RE.search(roman) or re.search(r"\bto\s+\d", roman):
+                    continue
+                if parse_chunk(chunk):
+                    plain.append(chunk)
+            if plain:
+                # "do kilo atta, ek Maggi, atta teen kilo kar do": the last quantity wins, and the note is still a sale.
+                merged: dict[str, dict] = {}
+                order: list[str] = []
+                for item in set_items:
+                    key = (item.get("name") or "").strip().lower()
+                    if not key:
+                        continue
+                    if key not in merged:
+                        order.append(key)
+                    merged[key] = item
+                return {"action": "add", "items": [merged[key] for key in order]}
             return {"action": "update", "items": set_items, "set_qty": True}
     body = _strip_action(raw, action)
     replace: list[str] = []
@@ -1323,6 +1439,7 @@ def _parse(text: str) -> dict:
             chatter = True
             continue
         items.append(parsed)
+    items = _apply_bare_qty_correction(raw_chunks, items)
     if action == "update" and items and _QTY_OF_RE.search(for_parse(raw)) and not any(
         item.get("qty_given") or "rate" in item or "amount" in item for item in items
     ):

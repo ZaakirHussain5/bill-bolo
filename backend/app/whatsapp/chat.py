@@ -172,6 +172,8 @@ def handle(conv: dict, phone: str, text: str, next_number) -> Outcome:
             conv["keep_lines"] = True
         outcome = step(conv, raw, lang, lambda: 0)
         conv.pop("keep_lines", None)
+        if not conv.get("lines") and not outcome.bill and not conv.get("pending"):
+            conv["draft"] = None
         if outcome.bill:
             conv["draft"] = outcome.bill
             conv["phase"] = "confirm"
@@ -271,9 +273,17 @@ def _apply_edit(lines: list[dict], bill: dict, text: str) -> bool:
         bill["customer"] = {**(bill.get("customer") or {}), "name": name_match.group(1).strip()[:160]}
         return True
     remove = re.search(r"(?:remove|hatao|हटाओ|delete)\s+(.+)", raw, re.I)
+    if not remove:
+        remove = re.search(r"(.+?)\s+(?:hatao|हटाओ|hata do|remove|nikaal do)", raw, re.I)
     if remove:
-        needle = remove.group(1).strip().lower()
-        kept = [line for line in lines if needle not in str(line.get("name") or "").lower()]
+        needle = remove.group(1).strip().lower().replace("-", " ")
+        needle = re.sub(r"^(?:no|nahi|nahin)\s+", "", needle)
+        kept = [
+            line
+            for line in lines
+            if needle not in str(line.get("name") or "").lower().replace("-", " ")
+            and needle not in str(line.get("heard") or "").lower().replace("-", " ")
+        ]
         if len(kept) != len(lines):
             lines[:] = kept
             bill["lines"] = lines
