@@ -13,6 +13,8 @@ class Item(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    # Null on the original shared catalogue. Those rows stay on the legacy demo shop.
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(160))
     name_hi: Mapped[str] = mapped_column(String(160), default="")
     aliases: Mapped[str] = mapped_column(Text, default="[]")
@@ -33,6 +35,11 @@ class User(Base):
     picture: Mapped[str] = mapped_column(Text, default="")
     plan: Mapped[str] = mapped_column(String(16), default="", server_default="")
     created_at: Mapped[str] = mapped_column(String(40))
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    shop_name: Mapped[str] = mapped_column(String(160), nullable=False, default="", server_default="")
+    shop_phone: Mapped[str] = mapped_column(String(20), nullable=False, default="", server_default="")
+    onboarded: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    trial_ends_at: Mapped[str] = mapped_column(String(40), nullable=False, default="", server_default="")
 
 
 class Bill(Base):
@@ -103,4 +110,51 @@ COLUMN_PATCHES: list[tuple[str, str, str]] = [
     ("bill_lines", "discount_value", "VARCHAR(32) NOT NULL DEFAULT '0'"),
     ("bills", "user_id", "INTEGER"),
     ("bills", "seed_tag", "VARCHAR(32) NOT NULL DEFAULT ''"),
+    ("items", "user_id", "INTEGER"),
+    ("users", "password_hash", "TEXT NOT NULL DEFAULT ''"),
+    ("users", "shop_name", "VARCHAR(160) NOT NULL DEFAULT ''"),
+    ("users", "shop_phone", "VARCHAR(20) NOT NULL DEFAULT ''"),
+    ("users", "onboarded", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "trial_ends_at", "VARCHAR(40) NOT NULL DEFAULT ''"),
 ]
+
+
+class ShopChannel(Base):
+    """A WhatsApp phone-number id that belongs to one shop."""
+
+    __tablename__ = "shop_channels"
+
+    phone_number_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    display_number: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[str] = mapped_column(String(40), default="")
+
+
+class IntegrationLink(Base):
+    """One shop's connection to an accounting platform. Secrets are stored encrypted."""
+
+    __tablename__ = "integration_links"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="connected")
+    secret_blob: Mapped[str] = mapped_column(Text, default="")
+    config_json: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at: Mapped[str] = mapped_column(String(40), default="")
+
+
+class IntegrationPush(Base):
+    """A bill already sent to a connected platform, so a retry does not post twice."""
+
+    __tablename__ = "integration_pushes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    source_kind: Mapped[str] = mapped_column(String(16))
+    source_id: Mapped[str] = mapped_column(String(160))
+    remote_id: Mapped[str] = mapped_column(String(160), default="")
+    status: Mapped[str] = mapped_column(String(16), default="ok")
+    detail: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[str] = mapped_column(String(40), default="")

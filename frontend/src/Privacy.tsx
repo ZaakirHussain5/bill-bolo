@@ -12,7 +12,7 @@ export function Privacy() {
           <span className="text-[18px] font-semibold tracking-tight">Bill Bolo</span>
         </a>
         <a href="/" className="text-[14px] font-semibold underline">
-          Open the app
+          Home
         </a>
       </header>
       <main className="mx-auto max-w-3xl px-5 pb-16">

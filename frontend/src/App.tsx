@@ -171,11 +171,14 @@ export function App() {
             </div>
             <div className="min-w-0">
               <h1 className="text-[18px] font-semibold leading-none tracking-tight md:text-[20px]">
-                <a href="/">Bill Bolo</a>
+                <a href="/app">Bill Bolo</a>
               </h1>
               <p className="mt-1 hidden text-[12px] text-ink-soft md:block">{t.tagline}</p>
             </div>
             <div className="ml-auto flex items-center gap-1">
+              <a href="/setup" className="hidden h-10 items-center rounded-full px-3 text-[14px] font-semibold md:flex">
+                Setup
+              </a>
               <LanguageMenu value={lang} onChange={changeLang} label={t.language} />
             </div>
           </header>

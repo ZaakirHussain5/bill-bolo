@@ -29,7 +29,16 @@ def client(tmp_path, monkeypatch):
     from app.db import init_db
 
     init_db()
+    from app.auth import COOKIE, get_or_create_demo_shop, sign_session
+    from app.db import SessionLocal
     from app.main import app
 
+    db = SessionLocal()
+    try:
+        shop_id = get_or_create_demo_shop(db).id
+    finally:
+        db.close()
+
     with TestClient(app) as test_client:
+        test_client.cookies.set(COOKIE, sign_session(shop_id))
         yield test_client

@@ -642,7 +642,10 @@ def execute(db: Session, bill: Bill, steps: list[dict], text: str) -> dict:
                 found = [ln for ln in bill.lines if ln.item_id == item_id]
                 line = found[-1] if found else None
             if line is None and name:
-                line = find_bill_line(name, list(bill.lines), {it.id: it for it in db.scalars(select(Item)).all()})
+                from app.billing import acting_user_id
+                from app.catalogue import shop_items
+
+                line = find_bill_line(name, list(bill.lines), {it.id: it for it in shop_items(db, acting_user_id(db))})
             if line is None:
                 effects.append({"type": "not_found", "name": name, "heard": name})
                 kinds.append("remove")
@@ -685,7 +688,10 @@ def execute(db: Session, bill: Bill, steps: list[dict], text: str) -> dict:
 
 def run(db: Session, bill: Bill, text: str, lang: str, context: dict | None = None, caller=None) -> tuple[dict, dict]:
     """Parse with the model and apply. Raises ActionParseError to ask the caller to fall back to rules."""
-    every = list(db.scalars(select(Item).order_by(Item.name)).all())
+    from app.billing import acting_user_id
+    from app.catalogue import shop_items
+
+    every = shop_items(db, acting_user_id(db))
     catalogue = [item for item in every if item.active == 1]
     by_id = {item.id: item for item in every}
     items = catalogue_context(text, catalogue, bill)

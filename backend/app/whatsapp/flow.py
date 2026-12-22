@@ -28,6 +28,35 @@ def handle_message(message: dict, deps, lang: str) -> None:
     phone = canon_phone(str(message.get("from") or ""))
     kind = message.get("type") or "?"
     log.info("WhatsApp %s from …%s", kind, phone[-4:] if len(phone) >= 4 else "????")
+    from app.db import SessionLocal
+    from app.channels import shop_id_for_number
+    from app.whatsapp.routing import bind_shop, reset_shop
+
+    from app.whatsapp.config import phone_number_id
+
+    incoming = str(message.get("_phone_number_id") or "")
+    # Tests and a server with no number configured keep the existing "default" shop key.
+    number_id = incoming if phone_number_id() else (phone_number_id() or "default")
+    if phone_number_id() and incoming:
+        number_id = incoming
+    db = SessionLocal()
+    try:
+        user_id = shop_id_for_number(db, number_id)
+    finally:
+        db.close()
+    if user_id is None:
+        log.warning("WhatsApp message for an unlinked number was ignored")
+        if mid:
+            deps.store.finish(mid)
+        return
+    tokens = bind_shop(number_id, user_id)
+    try:
+        _handle_bound(message, deps, lang, mid, phone, kind)
+    finally:
+        reset_shop(tokens)
+
+
+def _handle_bound(message: dict, deps, lang: str, mid: str, phone: str, kind: str) -> None:
     # ``lang`` is only the fallback. The customer's words pick the reply.
     reply_lang = lang
     try:
@@ -314,15 +343,14 @@ def _deliver_order(deps, phone: str, mid: str, outcome, lang: str, kind: str = "
     error = ""
     for message in outcome.messages:
         try:
-            if message.kind == "text":
-                wamids.append(deps.graph.send_text(phone, message.body) or "")
-            elif message.kind == "document":
-                try:
-                    wamids.append(deps.graph.send_document(phone, message.pdf, message.filename, message.caption) or "")
-                except Exception as exc:
-                    log.warning("WhatsApp PDF send failed: %s", _short(exc))
-                    wamids.append(deps.graph.send_text(phone, copy.pdf_failed(lang)) or "")
+            wamids.append(_send_one(deps, phone, message, lang))
         except Exception as exc:
+            if _transient(exc):
+                try:
+                    wamids.append(_send_one(deps, phone, message, lang))
+                    continue
+                except Exception as retry_exc:
+                    exc = retry_exc
             error = _short(exc)
             break
     status = "failed" if error else "accepted"
@@ -334,6 +362,48 @@ def _deliver_order(deps, phone: str, mid: str, outcome, lang: str, kind: str = "
         deps.store.set_delivery(order_id, status, error, tuple(w for w in wamids if w))
     except Exception:
         log.exception("WhatsApp order delivery state could not be saved")
+
+
+def _send_one(deps, phone: str, message, lang: str) -> str:
+    if message.kind == "text":
+        return deps.graph.send_text(phone, message.body) or ""
+    if message.kind == "document":
+        try:
+            return deps.graph.send_document(phone, message.pdf, message.filename, message.caption) or ""
+        except Exception as exc:
+            log.warning("WhatsApp PDF send failed: %s", _short(exc))
+            return deps.graph.send_text(phone, copy.pdf_failed(lang)) or ""
+    return ""
+
+
+def _transient(exc: Exception) -> bool:
+    """Retry a send once when Meta or the network failed, not when the bill was refused."""
+    if isinstance(exc, GraphError):
+        return exc.status >= 500 or exc.status == 429
+    name = type(exc).__name__
+    return name in {"TimeoutException", "ConnectError", "ReadTimeout", "NetworkError"}
+
+
+def resend_bill(deps, draft: dict) -> None:
+    """Send an already-made bill again. Does not take a new bill number."""
+    from app.whatsapp.machine import bill_outcome
+
+    bill = (draft.get("payload") or {}).get("bill") or {}
+    if draft.get("status") != "billed" or not bill.get("number"):
+        raise ValueError("Only a billed order can be sent again")
+    lang = bill.get("lang") or "en"
+    outcome = bill_outcome(
+        bill["lines"],
+        unpriced=list(bill.get("unpriced") or []),
+        created=bill.get("created") or draft.get("created_at") or "",
+        customer=dict(bill.get("customer") or {}),
+        discount_kind=bill.get("discount_kind") or "",
+        discount_value=str(bill.get("discount_value") or "0"),
+        gst_mode=bill.get("gst_mode") or "inclusive",
+        lang=lang,
+        number=int(bill["number"]),
+    )
+    _deliver_order(deps, draft.get("phone") or "", draft["id"], outcome, lang, draft.get("kind") or "voice")
 
 
 def _short(exc: Exception) -> str:
@@ -422,6 +492,9 @@ def _transcribe(message: dict, deps) -> str:
         data, filename, content_type = prepare_audio(data, mime)
         db = SessionLocal()
         try:
+            text = deps.transcribe(data, filename, content_type, db)
+        except Exception:
+            log.warning("WhatsApp transcription failed, retrying once")
             text = deps.transcribe(data, filename, content_type, db)
         finally:
             db.close()

@@ -130,7 +130,16 @@ def test_existing_sqlite_gains_customer_columns(tmp_path, monkeypatch):
 
     from app.main import app
 
+    from app.auth import COOKIE, get_or_create_demo_shop, sign_session
+    from app.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        shop_id = get_or_create_demo_shop(db).id
+    finally:
+        db.close()
     with TestClient(app) as test_client:
+        test_client.cookies.set(COOKIE, sign_session(shop_id))
         saved = test_client.patch("/api/bill/customer", json={"name": "Asha", "state": "Delhi"})
         assert saved.status_code == 200, saved.text
         assert saved.json()["customer"]["name"] == "Asha"

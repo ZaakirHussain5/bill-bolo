@@ -106,7 +106,9 @@ def seed_sample_shop(db: Session) -> None:
 
     shop = get_or_create_demo_shop(db)
     _delete_tagged(db, shop.id)
-    items = list(db.scalars(select(Item).where(Item.active == 1)).all())
+    from app.catalogue import shop_items
+
+    items = shop_items(db, shop.id, active_only=True)
     if items:
         _fill(db, shop.id, items)
     if current is None:

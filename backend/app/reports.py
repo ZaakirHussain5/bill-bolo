@@ -319,7 +319,9 @@ def _day(value: str) -> date:
 
 
 def build_frame(db: Session, user_id: int | None) -> Frame:
-    items = list(db.scalars(select(Item)).all())
+    from app.catalogue import shop_items
+
+    items = shop_items(db, user_id)
     by_id = {item.id: item for item in items}
     query = select(Bill).options(selectinload(Bill.lines))
     if user_id is None:

@@ -126,6 +126,7 @@ export const api = {
   waDetails: (id: string, body: { customer_name?: string; discount_kind?: string; discount_value?: string }, rev?: number) =>
     send<{ order: WhatsAppOrder }>(`${waPath(id)}/details`, waRev(json("PATCH", body), rev)),
   waFinish: (id: string, rev?: number) => send<{ order: WhatsAppOrder }>(`${waPath(id)}/finish`, waRev({ method: "POST" }, rev)),
+  waResend: (id: string) => send<{ order: WhatsAppOrder }>(`${waPath(id)}/resend`, { method: "POST" }),
   waDiscard: (id: string) => send<{ ok: boolean; id: string }>(`${waPath(id)}/discard`, { method: "POST" }),
   waPdfUrl: (id: string) => `${waPath(id)}/pdf`,
   reports: (preset: ReportPreset) => send<ReportPayload>(`/api/reports?preset=${preset}`),

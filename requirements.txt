@@ -7,5 +7,6 @@ rapidfuzz==3.11.0
 httpx==0.28.1
 segno==1.6.1
 psycopg[binary]==3.2.3
+cryptography==44.0.0
 fpdf2==2.9.0
 uharfbuzz==0.57.0

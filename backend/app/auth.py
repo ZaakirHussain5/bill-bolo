@@ -1,14 +1,14 @@
-"""Session cookie for the one shared demo shop. No sign-in screen.
+"""Shop accounts. A session cookie is an HMAC of the shop id.
 
-The cookie is an HMAC, so it survives a process restart. SESSION_SECRET should
-be set wherever the app is public. The fallback is a fixed demo value and is
-not a credential.
+SESSION_SECRET should be set wherever the app is public. The fallback is a
+fixed demo value and is not a credential. Visitors are not signed in automatically.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import time
 from contextvars import ContextVar
 from datetime import datetime
@@ -20,17 +20,23 @@ from sqlalchemy.orm import Session
 
 from app.config import env
 from app.models import User
+from app.passwords import hash_password, password_problem, verify_password
+from app.plans import trial_end
 
 _request_user: ContextVar[int | None] = ContextVar("bill_user", default=None)
 COOKIE = "bb_session"
 DEMO_EMAIL = "demo@billbolo.local"
 _MAX_AGE = 60 * 60 * 24 * 30
 _IST = ZoneInfo("Asia/Kolkata")
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def session_secret() -> str:
-    # A public default so the demo session works before a real secret is set.
     return env("SESSION_SECRET") or "billbolo-demo-session"
+
+
+def owner_email() -> str:
+    return env("OWNER_EMAIL").strip().lower()
 
 
 def set_request_user(user_id: int | None):
@@ -86,71 +92,137 @@ def is_demo_email(email: str) -> bool:
 
 
 def user_public(user: User) -> dict:
+    from app.plans import effective_plan
+
+    plan = effective_plan(user.plan, user.trial_ends_at)
     return {
         "id": user.id,
         "email": user.email,
         "name": user.name,
         "picture": user.picture or "",
-        "plan": user.plan or "",
+        "plan": plan,
+        "plan_chosen": user.plan or "",
+        "trial_ends_at": user.trial_ends_at or "",
+        "shop_name": user.shop_name or user.name or "",
+        "shop_phone": user.shop_phone or "",
+        "onboarded": bool(user.onboarded),
         "demo": is_demo_email(user.email),
+        "owner": bool(owner_email()) and user.email == owner_email(),
     }
 
 
+def normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def email_problem(email: str) -> str | None:
+    if not _EMAIL.match(email) or len(email) > 200:
+        return "Enter a valid email."
+    if is_demo_email(email):
+        return "That email is reserved."
+    return None
+
+
 def get_or_create_demo_shop(db: Session) -> User:
-    """The one shop every visitor shares. Bills, layout and history stay on this row."""
+    """The original shared shop. Existing bills stay on this row. It is not a public login."""
     existing = db.scalar(select(User).where(User.email == DEMO_EMAIL))
     if existing is not None:
+        from app.catalogue import remember_legacy_shop
+
+        remember_legacy_shop(db, existing.id)
+        db.commit()
         return existing
     user = User(
         email=DEMO_EMAIL,
         name="Demo shop",
         google_sub=None,
         picture="",
-        plan="",
+        plan="counter",
         created_at=datetime.now(_IST).isoformat(timespec="seconds"),
+        password_hash="",
+        shop_name="Demo shop",
+        onboarded=1,
     )
     try:
         db.add(user)
         db.commit()
         db.refresh(user)
-        return user
     except IntegrityError:
         db.rollback()
         existing = db.scalar(select(User).where(User.email == DEMO_EMAIL))
         if existing is None:
             raise
-        return existing
+        user = existing
+    from app.catalogue import remember_legacy_shop
+
+    remember_legacy_shop(db, user.id)
+    db.commit()
+    return user
 
 
-_demo_shop_cache: tuple[object, int] | None = None
+def create_shop(db: Session, *, email: str, password: str, name: str, shop_name: str) -> User:
+    problem = email_problem(email) or password_problem(password)
+    if problem:
+        raise ValueError(problem)
+    if db.scalar(select(User).where(User.email == email)) is not None:
+        raise ValueError("That email already has a shop. Sign in instead.")
+    claimed = _claim_legacy(db, email, password, name, shop_name)
+    if claimed is not None:
+        return claimed
+    user = User(
+        email=email,
+        name=(name or shop_name or email.split("@")[0])[:160],
+        google_sub=None,
+        picture="",
+        plan="trial",
+        created_at=datetime.now(_IST).isoformat(timespec="seconds"),
+        password_hash=hash_password(password),
+        shop_name=(shop_name or name or "My shop")[:160],
+        shop_phone="",
+        onboarded=0,
+        trial_ends_at=trial_end(),
+    )
+    db.add(user)
+    db.flush()
+    from app.catalogue import copy_starter_catalogue
+
+    copy_starter_catalogue(db, user.id)
+    db.commit()
+    db.refresh(user)
+    return user
 
 
-def ensure_demo_shop_id() -> int:
-    """Open a short session, create the shop if needed, and return its id.
+def _claim_legacy(db: Session, email: str, password: str, name: str, shop_name: str) -> User | None:
+    """The owner can take over the original shop, including its existing bills.
 
-    The shared shop's id never changes, so each instance asks the database once per
-    engine and every later request skips the round trips.
+    This runs only when OWNER_EMAIL matches. Bills and catalogue rows are not rewritten.
     """
-    global _demo_shop_cache
-    from app import db as dbmod
+    if not owner_email() or email != owner_email():
+        return None
+    shop = db.scalar(select(User).where(User.email == DEMO_EMAIL))
+    if shop is None or shop.password_hash:
+        return None
+    shop.email = email
+    shop.password_hash = hash_password(password)
+    shop.name = (name or shop.name or "Shop")[:160]
+    shop.shop_name = (shop_name or shop.shop_name or shop.name)[:160]
+    shop.plan = shop.plan or "counter"
+    shop.onboarded = 1
+    db.commit()
+    db.refresh(shop)
+    return shop
 
-    if dbmod.SessionLocal is None:
-        dbmod.init_db()
-    assert dbmod.SessionLocal is not None
-    cached = _demo_shop_cache
-    if cached is not None and cached[0] is dbmod.engine:
-        return cached[1]
-    db = dbmod.SessionLocal()
-    try:
-        shop_id = get_or_create_demo_shop(db).id
-    finally:
-        db.close()
-    _demo_shop_cache = (dbmod.engine, shop_id)
-    return shop_id
+
+def authenticate(db: Session, email: str, password: str) -> User | None:
+    user = db.scalar(select(User).where(User.email == normalize_email(email)))
+    if user is None or not user.password_hash:
+        return None
+    if not verify_password(password, user.password_hash):
+        return None
+    return user
 
 
 def session_cookie_header(user_id: int, *, secure: bool) -> str:
-    """Set-Cookie value for the shared shop. The payload is an HMAC, not a password."""
     from starlette.responses import Response
 
     response = Response()
@@ -167,3 +239,14 @@ def session_cookie_header(user_id: int, *, secure: bool) -> str:
         if key.lower() == b"set-cookie":
             return value.decode("latin-1")
     raise RuntimeError("Could not build the session cookie")
+
+
+def clear_cookie_header(*, secure: bool) -> str:
+    from starlette.responses import Response
+
+    response = Response()
+    response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="lax")
+    for key, value in response.raw_headers:
+        if key.lower() == b"set-cookie":
+            return value.decode("latin-1")
+    raise RuntimeError("Could not clear the session cookie")

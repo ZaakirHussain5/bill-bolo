@@ -9,9 +9,11 @@ def iter_messages(payload: dict) -> list[dict]:
     for entry in payload.get("entry") or []:
         for change in entry.get("changes") or []:
             value = change.get("value") or {}
+            metadata = value.get("metadata") or {}
+            number_id = str(metadata.get("phone_number_id") or "")
             for message in value.get("messages") or []:
                 if isinstance(message, dict) and message.get("id"):
-                    found.append(message)
+                    found.append({**message, "_phone_number_id": number_id})
     return found
 
 

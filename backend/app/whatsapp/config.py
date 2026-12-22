@@ -66,8 +66,13 @@ def configured() -> bool:
 
 
 def orders_shop() -> str:
-    """Orders belong to the WhatsApp number that received them."""
-    return phone_number_id() or "default"
+    """Orders belong to the WhatsApp number that received them.
+
+    A request can override this while one shop's webhook is being handled.
+    """
+    from app.whatsapp.routing import current_order_shop
+
+    return current_order_shop() or phone_number_id() or "default"
 
 
 def display_number() -> str:
