@@ -113,6 +113,11 @@ export function Admin() {
               </tr>
             </thead>
             <tbody>
+              {customers.length === 0 ? (
+                <tr>
+                  <td className="px-4 py-6 text-ink-soft" colSpan={7}>No beta customers yet. They appear after someone sends hi on WhatsApp.</td>
+                </tr>
+              ) : null}
               {customers.map((row) => (
                 <tr key={row.phone} className="border-t border-ink/5">
                   <td className="px-4 py-3">{row.phone}</td>
@@ -138,6 +143,7 @@ export function Admin() {
 
         <h2 className="mt-10 text-[24px] font-semibold">Activity</h2>
         <ul className="mt-4 space-y-2">
+          {activity.length === 0 ? <li className="rounded-2xl bg-white px-4 py-4 text-[14px] text-ink-soft shadow-paper">No chat activity yet.</li> : null}
           {activity.map((row) => (
             <li key={row.id} className="rounded-2xl bg-white px-4 py-3 shadow-paper">
               <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-soft">{row.kind} · {row.phone} · {row.created_at}</p>
