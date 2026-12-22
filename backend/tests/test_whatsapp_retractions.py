@@ -48,13 +48,10 @@ def _send(client, graph, scripts, mode, text):
         payload = voice_payload(phone, "media-%d" % n, "wamid.R.%d" % n)
     else:
         payload = text_payload(phone, text, "wamid.R.%d" % n)
-    body = json.dumps(payload).encode()
+    from wa_ready import post_order
+
     before = len(graph.sent)
-    response = client.post(
-        "/api/whatsapp/webhook",
-        content=body,
-        headers={"Content-Type": "application/json", "X-Hub-Signature-256": sign(body, "app-secret")},
-    )
+    response = post_order(client, payload, graph)
     assert response.status_code == 200
     sent = graph.sent[before:]
     texts = " ".join(item["body"] for item in sent if item["type"] == "text")

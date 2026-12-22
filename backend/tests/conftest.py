@@ -29,6 +29,9 @@ def client(tmp_path, monkeypatch):
     from app.db import init_db
 
     init_db()
+    from wa_ready import reset_ready
+
+    reset_ready()
     from app.auth import COOKIE, get_or_create_demo_shop, sign_session
     from app.db import SessionLocal
     from app.main import app

@@ -144,6 +144,47 @@ class IntegrationLink(Base):
     updated_at: Mapped[str] = mapped_column(String(40), default="")
 
 
+class BetaCustomer(Base):
+    """A shop owner in the WhatsApp beta. One row per phone."""
+
+    __tablename__ = "beta_customers"
+
+    phone: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), default="")
+    lang: Mapped[str] = mapped_column(String(16), default="")
+    joined_at: Mapped[str] = mapped_column(String(40), default="")
+    bills_used: Mapped[int] = mapped_column(Integer, default=0)
+    free_limit: Mapped[int] = mapped_column(Integer, default=5)
+    onboarded: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class BetaBill(Base):
+    """A confirmed WhatsApp bill for one beta customer."""
+
+    __tablename__ = "beta_bills"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    phone: Mapped[str] = mapped_column(String(32), index=True)
+    number: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[str] = mapped_column(String(40), default="", index=True)
+    total: Mapped[str] = mapped_column(String(32), default="0.00")
+    customer_name: Mapped[str] = mapped_column(String(160), default="")
+    lines_json: Mapped[str] = mapped_column(Text, default="[]")
+    bill_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class BetaActivity(Base):
+    """Operator log: incoming messages, transcripts, bills, replies, errors."""
+
+    __tablename__ = "beta_activity"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    phone: Mapped[str] = mapped_column(String(32), index=True)
+    created_at: Mapped[str] = mapped_column(String(40), default="", index=True)
+    kind: Mapped[str] = mapped_column(String(24), default="")
+    detail: Mapped[str] = mapped_column(Text, default="")
+
+
 class IntegrationPush(Base):
     """A bill already sent to a connected platform, so a retry does not post twice."""
 

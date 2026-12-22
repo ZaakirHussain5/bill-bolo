@@ -20,14 +20,15 @@ export function Privacy() {
         <p className="mt-2 text-[14px] text-ink-soft">Bill Bolo · last updated 9 December 2026</p>
         <div className="mt-6 space-y-4 text-[16px] leading-relaxed text-ink-soft">
           <p>
-            Bill Bolo is a voice billing tool for a shop counter. This page says what the app processes when you use the website or the WhatsApp number. It does not sell personal data, and it does not share it for advertising.
+            Bill Bolo makes shop bills inside a WhatsApp chat. This page says what the service processes. It does not sell personal data, and it does not share it for advertising. The operator can read customer chats, voice notes, transcripts, and bills in order to run and support the service.
           </p>
           <h2 className="pt-2 text-[20px] font-semibold text-ink">What is processed</h2>
           <ul className="list-disc space-y-2 pl-5">
             <li>Voice notes you send on WhatsApp, or audio you record in the app. Those recordings are sent to OpenAI for transcription. The text that comes back is what the bill is built from.</li>
             <li>Bill data: item names, quantities, prices, discounts, and GST. If you say a customer name, phone, GSTIN, or state, that is stored on the bill too.</li>
             <li>The WhatsApp phone number the message came from, so the bill and the PDF can be sent back to that chat.</li>
-            <li>Shop text you save in the layout: business name, address, phone, GSTIN, and footer.</li>
+            <li>The language chosen in the chat, and how many free bills have been used.</li>
+            <li>An activity log of incoming messages, voice-note transcripts, bills, bot replies, and errors, so the operator can support the chat.</li>
           </ul>
           <h2 className="pt-2 text-[20px] font-semibold text-ink">How long it is kept</h2>
           <p>

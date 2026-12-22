@@ -196,6 +196,7 @@ _PUBLIC_API = {
     "/api/config",
     "/api/auth/signup",
     "/api/auth/login",
+    "/api/admin/login",
     "/api/auth/logout",
     "/api/whatsapp/webhook",
     "/api/whatsapp/health",
@@ -220,7 +221,16 @@ class UserMiddleware:
         user_id = read_session(_cookie_from_scope(scope, COOKIE))
         token = set_request_user(user_id)
         try:
-            if path.startswith("/api") and path not in _PUBLIC_API and user_id is None:
+            if path.startswith("/api/admin") and path != "/api/admin/login":
+                from app.admin import COOKIE as ADMIN_COOKIE, valid
+
+                if not valid(_cookie_from_scope(scope, ADMIN_COOKIE)):
+                    from starlette.responses import JSONResponse
+
+                    response = JSONResponse({"detail": "Admin sign in required"}, status_code=401)
+                    await response(scope, receive, send)
+                    return
+            elif path.startswith("/api") and path not in _PUBLIC_API and not path.startswith("/api/admin") and user_id is None:
                 from starlette.responses import JSONResponse
 
                 response = JSONResponse({"detail": "Sign in required"}, status_code=401)
@@ -317,8 +327,46 @@ def create_app() -> FastAPI:
             raise HTTPException(401, "Sign in required")
         return user_public(user)
 
+    @app.post("/api/admin/login")
+    def admin_login(body: dict, request: Request):
+        from app.admin import COOKIE as ADMIN_COOKIE, check_login, configured, sign
+        from app.ratelimit import limit_request
+
+        limit_request(request, "admin-login", limit=8, window_s=600)
+        if not configured():
+            raise HTTPException(503, "Set ADMIN_EMAIL and ADMIN_PASSWORD before opening the admin screen.")
+        if not check_login(str(body.get("email") or ""), str(body.get("password") or "")):
+            raise HTTPException(401, "Email or password is wrong.")
+        response = JSONResponse({"ok": True})
+        secure = _request_is_secure(request.scope)
+        response.set_cookie(ADMIN_COOKIE, sign(), httponly=True, samesite="lax", max_age=60 * 60 * 12, path="/", secure=secure)
+        return response
+
+    @app.get("/api/admin/customers")
+    def admin_customers():
+        from app.whatsapp.beta import list_customers
+
+        return {"customers": list_customers()}
+
+    @app.get("/api/admin/activity")
+    def admin_activity():
+        from app.whatsapp.beta import list_activity
+
+        return {"activity": list_activity()}
+
+    @app.post("/api/admin/grant")
+    def admin_grant(body: dict):
+        from app.whatsapp.beta import grant_bills
+        from app.whatsapp.store import canon_phone
+
+        try:
+            return grant_bills(canon_phone(str(body.get("phone") or "")), int(body.get("extra") or 0))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.post("/api/auth/signup")
     def auth_signup(body: dict, request: Request, db: Session = Depends(get_db)):
+        raise HTTPException(404, "Shop sign-up is closed. Bill Bolo runs on WhatsApp.")
         from app.ratelimit import limit_request
 
         limit_request(request, "signup", limit=8, window_s=600)

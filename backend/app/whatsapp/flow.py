@@ -80,57 +80,40 @@ def _handle_bound(message: dict, deps, lang: str, mid: str, phone: str, kind: st
             deps.graph.send_text(phone, copy.didnt_hear(reply_lang))
             deps.store.finish(mid)
             return
+        from app.whatsapp import beta, chat
+
+        customer = beta.get_customer(phone)
+        if customer and customer.lang:
+            reply_lang = customer.lang
         conv = existing or new_conversation(phone, reply_lang)
-        # One order id per conversation round, so the answers update the same order.
-        draft_id = str(conv.get("draft_id") or mid or drafts.new_id())
-        edited = _shop_edited_draft(deps, phone, conv.get("draft_id"))
-        if edited is not None:
-            draft_id = edited["id"]
-            _sync_conv_from_draft(conv, edited)
-        conv["reply_ctx"] = {
-            "text": text,
-            "asking": conv.get("phase") == "asking" and bool(conv.get("pending")),
-            "pending": _copy.deepcopy(conv.get("pending")),
-            "lines": _copy.deepcopy(conv.get("lines") or []),
-            "choices": drafts.payload_from_conv(conv)["choices"],
-        }
-        if edited is not None:
-            # The shop is finishing this order on screen. The chat must not bill it on its own.
-            conv["hold_bill"] = True
-        outcome = step(conv, text, reply_lang, deps.store.next_bill_number)
-        conv.pop("hold_bill", None)
-        asking = conv.get("phase") == "asking" and bool(conv.get("pending"))
-        held = bool(outcome.held)
-        if asking:
-            conv["draft_id"] = draft_id
-        else:
-            conv.pop("draft_id", None)
+        beta.log_activity(phone, "voice" if kind == "audio" else "text", text)
+        # Drafts must not take a bill number. The number is assigned only after the shop says yes.
+        from app.whatsapp.chat import chosen_lang, is_greeting, is_yes
+
+        if not is_greeting(text) and not chosen_lang(text) and not is_yes(text) and text.strip().lower() != "language":
+            if not conv.get("order_mid") or conv.get("phase") not in {"asking", "confirm"}:
+                conv["order_mid"] = mid
+                conv["order_kind"] = "voice" if kind == "audio" else "text"
+        outcome = chat.handle(conv, phone, text, deps.store.next_bill_number)
         deps.store.save_conv(phone, conv)
-        order_kind = "voice" if kind == "audio" else "text"
-        if held and edited is not None:
-            conv["draft_id"] = draft_id
-            deps.store.save_conv(phone, conv)
-            _note(
-                drafts.note_customer_reply,
-                deps,
-                draft=edited,
-                text=text,
-                conv=conv,
-            )
-            _send(deps, phone, outcome, reply_lang)
-        elif outcome.order:
+        draft_id = str(conv.get("order_mid") or mid or drafts.new_id())
+        order_kind = conv.get("order_kind") or ("voice" if kind == "audio" else "text")
+        if outcome.order:
             _note(drafts.note_billed, deps, draft_id=draft_id, phone=phone, kind=order_kind, text=text, outcome=outcome)
             _deliver_order(deps, phone, draft_id, outcome, reply_lang, order_kind)
-        elif asking:
-            question = str((conv.get("pending") or {}).get("question") or "")
-            _note(drafts.note_question, deps, draft_id=draft_id, phone=phone, kind=order_kind, text=text, conv=conv, question=question)
-            wamids, error = _send(deps, phone, outcome, reply_lang, collect=True)
-            try:
-                deps.store.set_delivery(draft_id, "failed" if error else "accepted", error, tuple(w for w in wamids if w))
-            except Exception:
-                log.exception("WhatsApp question delivery state could not be saved")
         else:
-            _send(deps, phone, outcome, reply_lang)
+            if conv.get("phase") == "asking" and conv.get("pending"):
+                question = str((conv.get("pending") or {}).get("question") or "")
+                _note(drafts.note_question, deps, draft_id=draft_id, phone=phone, kind=order_kind, text=text, conv=conv, question=question)
+                wamids, error = _send(deps, phone, outcome, reply_lang, collect=True)
+                try:
+                    deps.store.set_delivery(draft_id, "failed" if error else "accepted", error, tuple(w for w in wamids if w))
+                except Exception:
+                    log.exception("WhatsApp question delivery state could not be saved")
+            else:
+                _send(deps, phone, outcome, reply_lang)
+        for message in outcome.messages:
+            beta.log_activity(phone, "reply", message.body or message.caption or message.kind)
         deps.store.finish(mid)
     except Exception:
         log.exception("WhatsApp message failed")
@@ -367,6 +350,8 @@ def _deliver_order(deps, phone: str, mid: str, outcome, lang: str, kind: str = "
 def _send_one(deps, phone: str, message, lang: str) -> str:
     if message.kind == "text":
         return deps.graph.send_text(phone, message.body) or ""
+    if message.kind == "buttons":
+        return deps.graph.send_buttons(phone, message.body, message.buttons or []) or ""
     if message.kind == "document":
         try:
             return deps.graph.send_document(phone, message.pdf, message.filename, message.caption) or ""
@@ -443,6 +428,8 @@ def _send(deps, phone: str, outcome, lang: str, collect: bool = False):
         for message in outcome.messages:
             if message.kind == "text":
                 wamids.append(deps.graph.send_text(phone, message.body) or "")
+            elif message.kind == "buttons":
+                wamids.append(deps.graph.send_buttons(phone, message.body, message.buttons or []) or "")
             elif message.kind == "document":
                 try:
                     wamids.append(deps.graph.send_document(phone, message.pdf, message.filename, message.caption) or "")
@@ -471,8 +458,8 @@ def _text_of(message: dict, deps) -> str | None:
     if kind == "text":
         return ((message.get("text") or {}).get("body") or "").strip()
     if kind == "interactive":
-        reply = (message.get("interactive") or {}).get("button_reply") or {}
-        return (reply.get("title") or reply.get("id") or "").strip()
+        reply = (message.get("interactive") or {}).get("button_reply") or (message.get("interactive") or {}).get("list_reply") or {}
+        return (reply.get("id") or reply.get("title") or "").strip()
     if kind == "button":
         return ((message.get("button") or {}).get("text") or "").strip()
     if kind == "audio":

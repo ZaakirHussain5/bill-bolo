@@ -20,7 +20,7 @@ export function Terms() {
         <p className="mt-2 text-[14px] text-ink-soft">Bill Bolo · last updated 9 December 2026</p>
         <div className="mt-6 space-y-4 text-[16px] leading-relaxed text-ink-soft">
           <p>
-            Bill Bolo helps a shop turn a WhatsApp order or a spoken sale into a bill. You are responsible for the bills you send, including the items, the prices, the GST, and whether a customer should receive them.
+            Bill Bolo helps a shop turn a WhatsApp voice note or text into a bill. You are responsible for the bills you send, including the items, the prices, the GST, and whether a customer should receive them. The operator can access customer chats, voice notes, transcripts, and bills to operate and support the service.
           </p>
           <p>
             The figures follow the catalogue and the words that were recognised. Check a bill before you rely on it. Bill Bolo is not a chartered accountant and does not file returns for you.

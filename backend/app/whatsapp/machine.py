@@ -46,6 +46,7 @@ class Outgoing:
     pdf: bytes = b""
     filename: str = ""
     caption: str = ""
+    buttons: list = None  # type: ignore[assignment]
 
 
 @dataclass
@@ -143,7 +144,7 @@ def _step(conv: dict, text: str, lang: str, next_number) -> Outcome:
             conv["pending"] = None
             return _finish(conv, lang, next_number)
     else:
-        _ingest(conv, text, reset=True)
+        _ingest(conv, text, reset=not conv.get("keep_lines"))
 
     issue = _first_issue(conv, lang)
     if issue and conv["asked"] < 2:

@@ -41,12 +41,10 @@ def _install(monkeypatch, graph=None, store=None):
 
 
 def _post(client, payload):
-    body = json.dumps(payload).encode()
-    return client.post(
-        "/api/whatsapp/webhook",
-        content=body,
-        headers={"Content-Type": "application/json", "X-Hub-Signature-256": sign(body, "app-secret")},
-    )
+    from wa_ready import post_order
+    from app.whatsapp.deps import get_deps
+
+    return post_order(client, payload, get_deps().graph)
 
 
 def _voice_order(client, monkeypatch, **kwargs):
@@ -120,7 +118,7 @@ def test_viewer_allowlist(client, monkeypatch):
 
 def test_status_callbacks_move_delivery_and_failed_wins(client, monkeypatch):
     store, graph = _voice_order(client, monkeypatch)
-    summary_id = next(item["id"] for item in graph.sent if item["type"] == "text")
+    summary_id = [item["id"] for item in graph.sent if item["type"] == "text"][-1]
     assert _post(client, status_payload(summary_id, "delivered")).status_code == 200
     assert store.list_orders("default")[0]["delivery"] == "delivered"
     _post(client, status_payload(summary_id, "sent"))
@@ -147,13 +145,25 @@ class FailingGraph(CaptureGraph):
 
 
 def test_failed_reply_keeps_the_order_and_is_not_retried(client, monkeypatch):
-    store, graph = _voice_order(client, monkeypatch, graph=FailingGraph())
+    from app.whatsapp.deps import Deps, set_deps
+    from wa_ready import ready_phone
+
+    store, graph, scripts = _install(monkeypatch)
+    ready_phone(client, "919845725232")
+    failing = FailingGraph()
+    failing.media["media-1"] = (b"OggSvoice-note", "audio/ogg; codecs=opus")
+    scripts.append(SPOKEN)
+    set_deps(Deps(store=store, graph=failing, transcribe=lambda *a, **k: scripts.pop(0)))
+    assert _post(client, voice_payload("919845725232", "media-1", "wamid.IN.1")).status_code == 200
+    from wa_ready import post_signed
+    from app.whatsapp.payloads import text_payload
+
+    post_signed(client, text_payload("919845725232", "yes", "wamid.IN.1.yes"))
     rows = store.list_orders("default")
     assert len(rows) == 1
     assert rows[0]["delivery"] == "failed"
     assert rows[0]["delivery_error"] == "Meta error 131030: Recipient not allowed"
-    # Meta's retry of the same message must not bill twice.
-    graph.media["media-1"] = (b"OggSvoice-note", "audio/ogg; codecs=opus")
+    failing.media["media-1"] = (b"OggSvoice-note", "audio/ogg; codecs=opus")
     _post(client, voice_payload("919845725232", "media-1", "wamid.IN.1"))
     assert len(store.list_orders("default")) == 1
 
