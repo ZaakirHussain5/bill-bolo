@@ -49,7 +49,10 @@ def _brand_hints(db: Session | None) -> list[str]:
     if db is None:
         return list(DEFAULT_HINTS)
     names: list[str] = []
-    for item in db.scalars(select(Item).where(Item.active == 1)).all():
+    from app.billing import acting_user_id
+    from app.catalogue import shop_items
+
+    for item in shop_items(db, acting_user_id(db), active_only=True):
         if item.name and item.name not in names:
             names.append(item.name)
     return names or list(DEFAULT_HINTS)

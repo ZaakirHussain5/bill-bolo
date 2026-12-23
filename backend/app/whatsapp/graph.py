@@ -159,6 +159,22 @@ class WhatsAppGraph:
         log.info("WhatsApp %s accepted by Meta id=%s", payload.get("type") or "message", wamid or "?")
         return wamid
 
+    def send_buttons(self, to: str, body: str, buttons: list) -> str:
+        rows = [{"type": "reply", "reply": {"id": bid, "title": title[:20]}} for bid, title in buttons[:3]]
+        return self._messages(
+            {
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": to,
+                "type": "interactive",
+                "interactive": {
+                    "type": "button",
+                    "body": {"text": body[:1024]},
+                    "action": {"buttons": rows},
+                },
+            }
+        )
+
     def _upload(self, data: bytes, filename: str) -> str:
         response = self._client.post(
             self._url(f"{self._phone_number_id}/media"),
@@ -186,6 +202,9 @@ class UnconfiguredGraph:
     def send_text(self, to: str, body: str) -> str:
         raise GraphError("WhatsApp is not configured")
 
+    def send_buttons(self, to: str, body: str, buttons: list) -> str:
+        raise GraphError("WhatsApp is not configured")
+
     def send_document(self, to: str, data: bytes, filename: str, caption: str) -> str:
         raise GraphError("WhatsApp is not configured")
 
@@ -211,6 +230,11 @@ class CaptureGraph:
     def send_text(self, to: str, body: str) -> str:
         wamid = self._wamid()
         self.sent.append({"type": "text", "to": to, "body": body, "id": wamid})
+        return wamid
+
+    def send_buttons(self, to: str, body: str, buttons: list) -> str:
+        wamid = self._wamid()
+        self.sent.append({"type": "buttons", "to": to, "body": body, "buttons": list(buttons), "id": wamid})
         return wamid
 
     def send_document(self, to: str, data: bytes, filename: str, caption: str) -> str:

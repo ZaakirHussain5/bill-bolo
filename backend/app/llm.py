@@ -51,7 +51,10 @@ SCHEMA = {
 
 
 def _catalogue_hint(db: Session) -> str:
-    rows = db.scalars(select(Item).where(Item.active == 1).order_by(Item.name)).all()
+    from app.billing import acting_user_id
+    from app.catalogue import shop_items
+
+    rows = shop_items(db, acting_user_id(db), active_only=True)
     return ", ".join(item.name for item in rows)
 
 

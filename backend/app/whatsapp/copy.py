@@ -161,6 +161,8 @@ def customer_rows(customer: dict | None) -> list[str]:
         rows.append(str(buyer["name"]))
     if buyer.get("phone"):
         rows.append(str(buyer["phone"]))
+    if buyer.get("address"):
+        rows.append(str(buyer["address"]))
     if buyer.get("gstin"):
         rows.append(f"GSTIN {buyer['gstin']}")
     if buyer.get("state"):

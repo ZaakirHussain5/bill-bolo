@@ -6,7 +6,8 @@ import logging
 from decimal import Decimal
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
@@ -17,14 +18,18 @@ from sqlalchemy.orm import Session
 
 from app.auth import (
     COOKIE,
+    authenticate,
+    clear_cookie_header,
     cookie_from_scope as _cookie_from_scope,
-    ensure_demo_shop_id,
+    create_shop,
+    normalize_email,
     read_session,
     reset_request_user,
     session_cookie_header,
     set_request_user,
     user_public,
 )
+from app.brand import PRODUCT_NAME
 from app.billing import (
     acting_user_id,
     add_known,
@@ -186,11 +191,23 @@ def _request_is_secure(scope) -> bool:
     return False
 
 
-class UserMiddleware:
-    """Every API request is the shared demo shop, and the response sets that session.
+_PUBLIC_API = {
+    "/api/health",
+    "/api/config",
+    "/api/auth/signup",
+    "/api/auth/login",
+    "/api/admin/login",
+    "/api/auth/logout",
+    "/api/whatsapp/webhook",
+    "/api/whatsapp/health",
+}
 
-    A missing cookie, or a cookie for an older per-visit shop, is replaced.
-    The cookie value is an HMAC of the shop id, not a credential.
+
+class UserMiddleware:
+    """Read the shop session. Shop APIs refuse a request with no session.
+
+    The WhatsApp webhook stays public: Meta signs the body, and the handler
+    picks the shop from the receiving phone-number id.
     """
 
     def __init__(self, app):
@@ -201,26 +218,25 @@ class UserMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path") or ""
-        if not path.startswith("/api"):
-            token = set_request_user(read_session(_cookie_from_scope(scope, COOKIE)))
-            try:
-                await self.app(scope, receive, send)
-            finally:
-                reset_request_user(token)
-            return
-        demo_id = ensure_demo_shop_id()
-        incoming = read_session(_cookie_from_scope(scope, COOKIE))
-        token = set_request_user(demo_id)
-        secure = _request_is_secure(scope)
-
-        async def send_session(message):
-            if message["type"] == "http.response.start" and incoming != demo_id:
-                headers = MutableHeaders(scope=message)
-                headers.append("set-cookie", session_cookie_header(demo_id, secure=secure))
-            await send(message)
-
+        user_id = read_session(_cookie_from_scope(scope, COOKIE))
+        token = set_request_user(user_id)
         try:
-            await self.app(scope, receive, send_session)
+            if path.startswith("/api/admin") and path != "/api/admin/login":
+                from app.admin import COOKIE as ADMIN_COOKIE, valid
+
+                if not valid(_cookie_from_scope(scope, ADMIN_COOKIE)):
+                    from starlette.responses import JSONResponse
+
+                    response = JSONResponse({"detail": "Admin sign in required"}, status_code=401)
+                    await response(scope, receive, send)
+                    return
+            elif path.startswith("/api") and path not in _PUBLIC_API and not path.startswith("/api/admin") and user_id is None:
+                from starlette.responses import JSONResponse
+
+                response = JSONResponse({"detail": "Sign in required"}, status_code=401)
+                await response(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
         finally:
             reset_request_user(token)
 
@@ -280,14 +296,14 @@ class TimingMiddleware:
 
 def create_app() -> FastAPI:
     init_db()
-    app = FastAPI(title="Bill Bolo", version="1.0.0")
+    app = FastAPI(title=PRODUCT_NAME, version="1.0.0")
     app.add_middleware(LanguageMiddleware)
     app.add_middleware(UserMiddleware)
     app.add_middleware(TimingMiddleware)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
+        allow_origins=[],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["*"],
     )
 
@@ -311,9 +327,86 @@ def create_app() -> FastAPI:
             raise HTTPException(401, "Sign in required")
         return user_public(user)
 
+    @app.post("/api/admin/login")
+    def admin_login(body: dict, request: Request):
+        from app.admin import COOKIE as ADMIN_COOKIE, check_login, configured, sign
+        from app.ratelimit import limit_request
+
+        limit_request(request, "admin-login", limit=8, window_s=600)
+        if not configured():
+            raise HTTPException(503, "Set ADMIN_EMAIL and ADMIN_PASSWORD before opening the admin screen.")
+        if not check_login(str(body.get("email") or ""), str(body.get("password") or "")):
+            raise HTTPException(401, "Email or password is wrong.")
+        response = JSONResponse({"ok": True})
+        secure = _request_is_secure(request.scope)
+        response.set_cookie(ADMIN_COOKIE, sign(), httponly=True, samesite="lax", max_age=60 * 60 * 12, path="/", secure=secure)
+        return response
+
+    @app.get("/api/admin/customers")
+    def admin_customers():
+        from app.whatsapp.beta import list_customers
+
+        return {"customers": list_customers()}
+
+    @app.get("/api/admin/activity")
+    def admin_activity():
+        from app.whatsapp.beta import list_activity
+
+        return {"activity": list_activity()}
+
+    @app.post("/api/admin/grant")
+    def admin_grant(body: dict):
+        from app.whatsapp.beta import grant_bills
+        from app.whatsapp.store import canon_phone
+
+        try:
+            return grant_bills(canon_phone(str(body.get("phone") or "")), int(body.get("extra") or 0))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/auth/signup")
+    def auth_signup(body: dict, request: Request, db: Session = Depends(get_db)):
+        raise HTTPException(404, "Shop sign-up is closed. Bill Bolo runs on WhatsApp.")
+        from app.ratelimit import limit_request
+
+        limit_request(request, "signup", limit=8, window_s=600)
+        try:
+            user = create_shop(
+                db,
+                email=normalize_email(str(body.get("email") or "")),
+                password=str(body.get("password") or ""),
+                name=str(body.get("name") or ""),
+                shop_name=str(body.get("shop_name") or ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        response = JSONResponse(user_public(user))
+        response.headers.append("set-cookie", session_cookie_header(user.id, secure=_request_is_secure(request.scope)))
+        return response
+
+    @app.post("/api/auth/login")
+    def auth_login(body: dict, request: Request, db: Session = Depends(get_db)):
+        from app.ratelimit import limit_request
+
+        limit_request(request, "login", limit=12, window_s=600)
+        user = authenticate(db, str(body.get("email") or ""), str(body.get("password") or ""))
+        if user is None:
+            raise HTTPException(401, "Email or password is wrong.")
+        response = JSONResponse(user_public(user))
+        response.headers.append("set-cookie", session_cookie_header(user.id, secure=_request_is_secure(request.scope)))
+        return response
+
+    @app.post("/api/auth/logout")
+    def auth_logout(request: Request):
+        response = JSONResponse({"ok": True})
+        response.headers.append("set-cookie", clear_cookie_header(secure=_request_is_secure(request.scope)))
+        return response
+
     @app.get("/api/catalogue")
     def list_catalogue(db: Session = Depends(get_db)):
-        rows = db.scalars(select(Item).where(Item.active == 1)).all()
+        from app.catalogue import shop_items
+
+        rows = shop_items(db, acting_user_id(db), active_only=True)
         rank = {
             "staples": 0,
             "dairy": 1,
@@ -346,8 +439,10 @@ def create_app() -> FastAPI:
 
     @app.put("/api/catalogue/{item_id}")
     def update_item(item_id: int, body: ItemIn, db: Session = Depends(get_db)):
+        from app.catalogue import owns_item
+
         item = db.get(Item, item_id)
-        if item is None or not item.active:
+        if item is None or not item.active or not owns_item(db, item, acting_user_id(db)):
             raise HTTPException(404, "Item not found")
         unit = _check_money(body.price, body.gst_rate, body.unit)
         import json
@@ -372,8 +467,10 @@ def create_app() -> FastAPI:
 
     @app.delete("/api/catalogue/{item_id}")
     def archive_item(item_id: int, db: Session = Depends(get_db)):
+        from app.catalogue import owns_item
+
         item = db.get(Item, item_id)
-        if item is None:
+        if item is None or not owns_item(db, item, acting_user_id(db)):
             raise HTTPException(404, "Item not found")
         item.active = 0
         db.commit()
@@ -498,8 +595,10 @@ def create_app() -> FastAPI:
     @app.post("/api/bill/choose")
     def choose(body: ChooseIn, db: Session = Depends(get_db)):
         bill = get_or_create_active(db)
+        from app.catalogue import owns_item
+
         item = db.get(Item, body.item_id)
-        if item is None or not item.active:
+        if item is None or not item.active or not owns_item(db, item, acting_user_id(db)):
             raise HTTPException(404, "Item not found")
         try:
             qty = D(body.qty)
@@ -691,6 +790,187 @@ def create_app() -> FastAPI:
         except RuntimeError as exc:
             raise HTTPException(503, "Spoken replies are not available") from exc
         return Response(content=audio, media_type="audio/mpeg")
+
+    @app.post("/api/shop/onboard")
+    def shop_onboard(body: dict, db: Session = Depends(get_db)):
+        from app.models import User
+
+        user = db.get(User, acting_user_id(db))
+        if user is None:
+            raise HTTPException(401, "Sign in required")
+        user.shop_name = str(body.get("shop_name") or user.shop_name or user.name)[:160]
+        user.shop_phone = str(body.get("shop_phone") or "")[:20]
+        user.onboarded = 1
+        db.commit()
+        return user_public(user)
+
+    @app.post("/api/catalogue/import")
+    def catalogue_import(body: dict, db: Session = Depends(get_db)):
+        from app.catalogue import import_catalogue_csv
+
+        try:
+            result = import_catalogue_csv(db, acting_user_id(db), str(body.get("csv") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        db.commit()
+        return result
+
+    @app.get("/api/shop/whatsapp")
+    def shop_whatsapp(db: Session = Depends(get_db)):
+        from app.channels import channel_for_shop
+        from app.whatsapp.config import configured, display_number, phone_number_id
+
+        channel = channel_for_shop(db, acting_user_id(db))
+        return {
+            "linked": channel is not None,
+            "phone_number_id": channel.phone_number_id if channel else "",
+            "display_number": (channel.display_number if channel else "") or display_number(),
+            "server_number_ready": configured() or bool(phone_number_id()),
+            "webhook_path": "/api/whatsapp/webhook",
+        }
+
+    @app.post("/api/shop/whatsapp")
+    def shop_whatsapp_link(body: dict, db: Session = Depends(get_db)):
+        from app.channels import link_channel
+
+        try:
+            row = link_channel(
+                db,
+                acting_user_id(db),
+                str(body.get("phone_number_id") or ""),
+                str(body.get("display_number") or ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"linked": True, "phone_number_id": row.phone_number_id, "display_number": row.display_number}
+
+    @app.get("/api/integrations")
+    def integrations_list(db: Session = Depends(get_db)):
+        from app.integrations.catalog import PROVIDERS
+        from app.models import IntegrationLink
+
+        links = {
+            row.provider: row
+            for row in db.scalars(select(IntegrationLink).where(IntegrationLink.user_id == acting_user_id(db))).all()
+        }
+        out = []
+        for spec in PROVIDERS:
+            link = links.get(spec["id"])
+            out.append({**spec, "connected": bool(link and link.status == "connected")})
+        return {"providers": out, "payments_enabled": False}
+
+    @app.post("/api/integrations/{provider_id}/connect")
+    def integrations_connect(provider_id: str, body: dict, db: Session = Depends(get_db)):
+        import json
+
+        from app.billing import now_iso
+        from app.integrations.catalog import provider
+        from app.models import IntegrationLink
+        from app.secrets import seal
+
+        spec = provider(provider_id)
+        if spec is None:
+            raise HTTPException(404, "Unknown integration")
+        if spec["status"] == "soon":
+            raise HTTPException(400, "This integration is not available yet.")
+        user_id = acting_user_id(db)
+        secrets = {key: str(body.get(key) or "") for key in spec["needs"]}
+        if spec["needs"] and not all(secrets.values()):
+            raise HTTPException(400, "Fill in every field for this connection.")
+        row = db.scalar(select(IntegrationLink).where(IntegrationLink.user_id == user_id, IntegrationLink.provider == provider_id))
+        if row is None:
+            row = IntegrationLink(user_id=user_id, provider=provider_id)
+            db.add(row)
+        row.status = "connected"
+        row.secret_blob = seal(json.dumps(secrets)) if secrets else ""
+        row.config_json = json.dumps({"company": str(body.get("company") or "")})
+        row.updated_at = now_iso()
+        db.commit()
+        return {"ok": True, "provider": provider_id}
+
+    @app.get("/api/integrations/{provider_id}/export")
+    def integrations_export(provider_id: str, kind: str = "bills", db: Session = Depends(get_db)):
+        from app.catalogue import shop_items
+        from app.customer import list_customers
+        from app.integrations.files import bills_csv, catalogue_csv, customers_csv, tally_sales_xml
+
+        user_id = acting_user_id(db)
+        bills = []
+        owner = Bill.user_id == user_id
+        for bill in db.scalars(select(Bill).where(owner).order_by(Bill.id.desc())).all():
+            if bill.lines and not (bill.seed_tag or "").startswith("sample-"):
+                bills.append(serialize_bill(bill))
+        if provider_id == "tally_xml":
+            xml = tally_sales_xml(bills)
+            return Response(content=xml, media_type="application/xml", headers={"Content-Disposition": "attachment; filename=bill-bolo-tally.xml"})
+        if provider_id != "csv":
+            raise HTTPException(400, "This integration does not export a file.")
+        if kind == "catalogue":
+            text = catalogue_csv([_item_dict(item) for item in shop_items(db, user_id, active_only=True)])
+            name = "catalogue.csv"
+        elif kind == "customers":
+            text = customers_csv(list_customers(db, ""))
+            name = "customers.csv"
+        else:
+            text = bills_csv(bills)
+            name = "bills.csv"
+        return Response(content=text, media_type="text/csv", headers={"Content-Disposition": f"attachment; filename={name}"})
+
+    @app.post("/api/integrations/{provider_id}/push")
+    def integrations_push(provider_id: str, body: dict, db: Session = Depends(get_db)):
+        import json
+
+        from app.billing import now_iso
+        from app.integrations.remote import ConnectorError, push_odoo_invoice, push_quickbooks_invoice, push_zoho_invoice
+        from app.models import IntegrationLink, IntegrationPush
+        from app.secrets import unseal
+
+        user_id = acting_user_id(db)
+        source_id = str(body.get("bill_id") or "")
+        if not source_id:
+            raise HTTPException(400, "bill_id is required")
+        existing = db.scalar(
+            select(IntegrationPush).where(
+                IntegrationPush.user_id == user_id,
+                IntegrationPush.provider == provider_id,
+                IntegrationPush.source_id == source_id,
+                IntegrationPush.status == "ok",
+            )
+        )
+        if existing is not None:
+            return {"ok": True, "remote_id": existing.remote_id, "duplicate": True}
+        link = db.scalar(select(IntegrationLink).where(IntegrationLink.user_id == user_id, IntegrationLink.provider == provider_id))
+        if link is None:
+            raise HTTPException(400, "Connect this integration first.")
+        bill = db.get(Bill, int(source_id)) if source_id.isdigit() else None
+        if bill is None or not owns(bill, user_id):
+            raise HTTPException(404, "Bill not found")
+        creds = json.loads(unseal(link.secret_blob) or "{}")
+        payload = serialize_bill(bill)
+        try:
+            if provider_id == "zoho_books":
+                remote = push_zoho_invoice(creds, payload)
+            elif provider_id == "quickbooks":
+                remote = push_quickbooks_invoice(creds, payload)
+            elif provider_id == "odoo":
+                remote = push_odoo_invoice(creds, payload)
+            else:
+                raise HTTPException(400, "This integration exports a file instead of pushing.")
+        except ConnectorError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        db.add(
+            IntegrationPush(
+                user_id=user_id,
+                provider=provider_id,
+                source_kind="bill",
+                source_id=source_id,
+                remote_id=remote,
+                status="ok",
+                created_at=now_iso(),
+            )
+        )
+        db.commit()
+        return {"ok": True, "remote_id": remote, "duplicate": False}
 
     from app.whatsapp.routes import router as whatsapp_router
 

@@ -1,11 +1,13 @@
-import { App } from "./App";
+import { Admin } from "./Admin";
+import { Home } from "./Home";
 import { Privacy } from "./Privacy";
 import { Terms } from "./Terms";
 
-/** The counter is the app. Privacy and terms stay on their own paths. */
+/** Shop owners use WhatsApp. The website is the admin screen and the legal pages. */
 export function Root() {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   if (path === "/privacy") return <Privacy />;
   if (path === "/terms") return <Terms />;
-  return <App />;
+  if (path === "/admin") return <Admin />;
+  return <Home />;
 }

@@ -46,6 +46,7 @@ class Outgoing:
     pdf: bytes = b""
     filename: str = ""
     caption: str = ""
+    buttons: list = None  # type: ignore[assignment]
 
 
 @dataclass
@@ -69,7 +70,7 @@ def new_conversation(phone: str, lang: str) -> dict:
         "effects": [],
         "pending": None,
         # Optional. Used when the shopkeeper says them. Never asked for.
-        "customer": {"name": "", "phone": "", "gstin": "", "state": ""},
+        "customer": {"name": "", "phone": "", "gstin": "", "state": "", "address": ""},
         "discount_kind": "",
         "discount_value": "0",
         "gst_mode": "inclusive",
@@ -143,7 +144,7 @@ def _step(conv: dict, text: str, lang: str, next_number) -> Outcome:
             conv["pending"] = None
             return _finish(conv, lang, next_number)
     else:
-        _ingest(conv, text, reset=True)
+        _ingest(conv, text, reset=not conv.get("keep_lines"))
 
     issue = _first_issue(conv, lang)
     if issue and conv["asked"] < 2:
@@ -160,7 +161,7 @@ def _reset(conv: dict) -> None:
     conv["lines"] = []
     conv["effects"] = []
     conv["pending"] = None
-    conv["customer"] = {"name": "", "phone": "", "gstin": "", "state": ""}
+    conv["customer"] = {"name": "", "phone": "", "gstin": "", "state": "", "address": ""}
     conv["discount_kind"] = ""
     conv["discount_value"] = "0"
     conv["gst_mode"] = "inclusive"
@@ -169,7 +170,7 @@ def _reset(conv: dict) -> None:
 def _blank_customer(conv: dict) -> dict:
     current = conv.get("customer")
     if not isinstance(current, dict):
-        current = {"name": "", "phone": "", "gstin": "", "state": ""}
+        current = {"name": "", "phone": "", "gstin": "", "state": "", "address": ""}
         conv["customer"] = current
     return current
 
@@ -253,10 +254,17 @@ def _ingest(conv: dict, text: str, *, reset: bool) -> None:
         action = parsed.get("action") or "add"
         if action == "clear":
             _reset(conv)
+            conv.pop("draft", None)
             return
-        if action in {"query", "share", "update", "remove"} and not conv["lines"]:
+        if parsed.get("customer"):
+            _remember_customer(conv, parsed)
+            if parsed["customer"].get("address"):
+                _blank_customer(conv)["address"] = str(parsed["customer"]["address"])[:160]
+        if action in {"query", "share"} and not conv["lines"]:
             conv["effects"] = [_no_item_effect()]
             return
+        if action in {"update", "remove"} and not conv["lines"] and parsed.get("items"):
+            parsed = {**parsed, "action": "add"}
         if action in {"query", "share"}:
             conv["effects"] = [_no_item_effect()]
             return
@@ -542,8 +550,8 @@ def _apply(db, lines: list[dict], parsed: dict, context: dict | None) -> tuple[l
                 position=index,
             )
             db.add(line)
-            bill.lines.append(line)
         db.flush()
+        db.refresh(bill)
         result = apply_parsed(db, bill, parsed, context)
         snap = [_line_dict(line) for line in result["bill"].lines]
         effects = result["effects"]

@@ -135,6 +135,8 @@ def _viewer(db: Session) -> None:
         user = db.get(User, user_id)
         if user is None or (user.email or "").lower() not in viewers:
             raise HTTPException(403, "WhatsApp orders are limited to the shop owner")
+    from app.channels import order_keys_for_shop
+
     # Release this read transaction; the store reads on its own connection.
     db.rollback()
 
@@ -155,8 +157,20 @@ def list_orders(
     deps = get_deps()
     backend = deps.store.backend()
     response.headers["Cache-Control"] = "no-store"
+    from app.billing import acting_user_id
+    from app.channels import order_keys_for_shop
+
+    orders = []
+    seen = set()
+    for key in order_keys_for_shop(db, acting_user_id(db)):
+        for order in drafts.merged_orders(deps.store, key, limit):
+            if order.get("id") in seen:
+                continue
+            seen.add(order.get("id"))
+            orders.append(order)
+    orders = orders[:limit]
     return {
-        "orders": drafts.merged_orders(deps.store, orders_shop(), limit),
+        "orders": orders,
         "storage": backend,
         "durable": backend == "postgres",
         "replies_live": replies_live(),
@@ -180,9 +194,15 @@ class ChooseIn(BaseModel):
     item_id: int
 
 
-def _open_draft(order_id: str) -> dict:
+def _open_draft(order_id: str, db: Session | None = None) -> dict:
     draft = get_deps().store.get_draft(order_id)
-    if draft is None or draft.get("shop") != orders_shop():
+    allowed = {orders_shop()}
+    if db is not None:
+        from app.billing import acting_user_id
+        from app.channels import order_keys_for_shop
+
+        allowed.update(order_keys_for_shop(db, acting_user_id(db)))
+    if draft is None or draft.get("shop") not in allowed:
         raise HTTPException(404, "Order not found")
     if draft.get("status") not in drafts.OPEN:
         raise HTTPException(409, "This order is already billed")
@@ -230,7 +250,13 @@ def _edited(draft: dict, change, header: str | None = None) -> dict:
 def _item(db: Session, item_id: int):
     from app.models import Item
 
+    from app.billing import acting_user_id
+    from app.catalogue import owns_item
+
     item = db.get(Item, item_id)
+    if not owns_item(db, item, acting_user_id(db)):
+        db.rollback()
+        return None
     db.rollback()
     return item
 
@@ -238,14 +264,14 @@ def _item(db: Session, item_id: int):
 @router.patch("/orders/{order_id:path}/lines/{index}")
 def edit_line(order_id: str, index: int, body: LineEditIn, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
-    draft = _open_draft(order_id)
+    draft = _open_draft(order_id, db)
     return _edited(draft, lambda payload: drafts.edit_line(payload, index, body.model_dump()), x_wa_rev)
 
 
 @router.delete("/orders/{order_id:path}/lines/{index}")
 def remove_line(order_id: str, index: int, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
-    draft = _open_draft(order_id)
+    draft = _open_draft(order_id, db)
     return _edited(draft, lambda payload: drafts.remove_line(payload, index), x_wa_rev)
 
 
@@ -253,7 +279,7 @@ def remove_line(order_id: str, index: int, db: Session = Depends(get_db), x_wa_r
 def add_line(order_id: str, body: AddItemIn, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
     item = _item(db, body.item_id)
-    draft = _open_draft(order_id)
+    draft = _open_draft(order_id, db)
     return _edited(draft, lambda payload: drafts.add_item(payload, item, body.qty), x_wa_rev)
 
 
@@ -261,14 +287,14 @@ def add_line(order_id: str, body: AddItemIn, db: Session = Depends(get_db), x_wa
 def choose(order_id: str, index: int, body: ChooseIn, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
     item = _item(db, body.item_id)
-    draft = _open_draft(order_id)
+    draft = _open_draft(order_id, db)
     return _edited(draft, lambda payload: drafts.choose(payload, index, item), x_wa_rev)
 
 
 @router.delete("/orders/{order_id:path}/choices/{index}")
 def drop_choice(order_id: str, index: int, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     _viewer(db)
-    draft = _open_draft(order_id)
+    draft = _open_draft(order_id, db)
     return _edited(draft, lambda payload: drafts.drop_choice(payload, index), x_wa_rev)
 
 
@@ -282,7 +308,7 @@ class DetailsIn(BaseModel):
 def edit_details(order_id: str, body: DetailsIn, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     """Customer name and bill discount on an open WhatsApp order."""
     _viewer(db)
-    draft = _open_draft(order_id)
+    draft = _open_draft(order_id, db)
     return _edited(draft, lambda payload: drafts.set_details(payload, body.model_dump()), x_wa_rev)
 
 
@@ -290,7 +316,7 @@ def edit_details(order_id: str, body: DetailsIn, db: Session = Depends(get_db), 
 def finish_order(order_id: str, db: Session = Depends(get_db), x_wa_rev: str | None = Header(None)):
     """Make the bill and try the WhatsApp reply. A failed reply is shown on the order."""
     _viewer(db)
-    draft = _open_draft(order_id)
+    draft = _open_draft(order_id, db)
     _check_rev(draft, x_wa_rev)
     deps = get_deps()
     graph = UnconfiguredGraph() if drafts.is_test_phone(draft.get("phone") or "") else None
@@ -304,10 +330,34 @@ def finish_order(order_id: str, db: Session = Depends(get_db), x_wa_rev: str | N
     return {"order": drafts.public_billed(row, deps.store.get_draft(order_id))}
 
 
+@router.post("/orders/{order_id:path}/resend")
+def resend_order(order_id: str, db: Session = Depends(get_db)):
+    """Send a billed order again after a failed WhatsApp reply. The bill number stays the same."""
+    _viewer(db)
+    draft = get_deps().store.get_draft(order_id)
+    from app.billing import acting_user_id
+    from app.channels import order_keys_for_shop
+
+    if draft is None or draft.get("shop") not in set(order_keys_for_shop(db, acting_user_id(db))) | {orders_shop()}:
+        raise HTTPException(404, "Order not found")
+    if draft.get("status") != "billed":
+        raise HTTPException(409, "Bill this order before sending it again")
+    from app.whatsapp.flow import resend_bill
+
+    try:
+        resend_bill(get_deps(), draft)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    row = next((o for o in get_deps().store.list_orders(draft.get("shop") or orders_shop(), 100) if o["id"] == order_id), None)
+    if row is None:
+        raise HTTPException(500, "The bill was sent but could not be read back")
+    return {"order": drafts.public_billed(row, get_deps().store.get_draft(order_id))}
+
+
 @router.post("/orders/{order_id:path}/discard")
 def discard_order(order_id: str, db: Session = Depends(get_db)):
     _viewer(db)
-    draft = _open_draft(order_id)
+    draft = _open_draft(order_id, db)
     try:
         drafts.discard(get_deps(), draft)
     except drafts.DraftError as exc:
@@ -319,7 +369,11 @@ def discard_order(order_id: str, db: Session = Depends(get_db)):
 def order_pdf(order_id: str, db: Session = Depends(get_db)):
     _viewer(db)
     draft = get_deps().store.get_draft(order_id)
-    if draft is None or draft.get("shop") != orders_shop() or draft.get("status") != "billed":
+    from app.billing import acting_user_id
+    from app.channels import order_keys_for_shop
+
+    allowed = set(order_keys_for_shop(db, acting_user_id(db))) | {orders_shop()}
+    if draft is None or draft.get("shop") not in allowed or draft.get("status") != "billed":
         raise HTTPException(404, "Bill not found")
     built = drafts.rebuild_pdf(draft)
     if built is None:

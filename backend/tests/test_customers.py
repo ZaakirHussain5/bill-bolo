@@ -43,10 +43,9 @@ def test_customer_directory_skips_blank_bills(client):
     assert client.get("/api/customers").json() == []
 
 
-def test_customer_directory_stays_on_the_shared_shop(client):
+def test_customer_directory_stays_on_the_signed_in_shop(client):
     _bill_with(client, "Asha", "9845099999", "one sugar")
     assert len(client.get("/api/customers").json()) == 1
     client.cookies.clear()
     again = client.get("/api/customers")
-    assert again.status_code == 200, again.text
-    assert [row["name"] for row in again.json()] == ["Asha"]
+    assert again.status_code == 401

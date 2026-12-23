@@ -30,6 +30,14 @@ def database_url() -> str:
     """
     from app.config import env
 
+    # Preview shares the production DATABASE_URL on this project. A preview must
+    # not open that database: startup would migrate it, and a signup would write it.
+    # PREVIEW_DATABASE_URL is the owner's opt-in if they later give preview its own database.
+    if env("VERCEL_ENV") == "preview":
+        preview = normalize_database_url(env("PREVIEW_DATABASE_URL"))
+        if preview:
+            return preview
+        return "sqlite:////tmp/billbolo-preview.db"
     configured = normalize_database_url(env("DATABASE_URL") or env("POSTGRES_URL"))
     if configured:
         return configured

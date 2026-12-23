@@ -104,4 +104,6 @@ def public_config() -> dict:
         "keys_required": False,
         "language": app_language(),
         "languages": ["en", "hinglish", "hi"],
+        "product_name": __import__("app.brand", fromlist=["PRODUCT_NAME"]).PRODUCT_NAME,
+        "sign_in_required": True,
     }

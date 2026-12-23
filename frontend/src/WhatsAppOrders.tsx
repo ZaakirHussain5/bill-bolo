@@ -537,6 +537,15 @@ function OrderCard({
           {order.delivery.status === "failed" && order.delivery.error ? (
             <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[#8C2F28]/80">{order.delivery.error}</p>
           ) : null}
+          {order.status === "billed" && order.delivery.status === "failed" ? (
+            <button
+              type="button"
+              className="mt-2 h-11 rounded-full bg-ink px-4 text-[13px] font-semibold text-white"
+              onClick={() => void api.waResend(order.id)}
+            >
+              Send bill again
+            </button>
+          ) : null}
         </div>
         <div className="shrink-0 text-right">
           <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-soft">{t.waTotal}</p>

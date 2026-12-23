@@ -49,11 +49,15 @@ def _set_setting(db: Session, key: str, value: str) -> None:
 
 
 def active_items(db: Session) -> list[Item]:
-    return list(db.scalars(select(Item).where(Item.active == 1).order_by(Item.name)).all())
+    from app.catalogue import shop_items
+
+    return shop_items(db, acting_user_id(db), active_only=True)
 
 
 def items_by_id(db: Session) -> dict[int, Item]:
-    return {item.id: item for item in db.scalars(select(Item)).all()}
+    from app.catalogue import shop_items
+
+    return {item.id: item for item in shop_items(db, acting_user_id(db))}
 
 
 def acting_user_id(db: Session) -> int | None:
@@ -360,7 +364,9 @@ def _apply_parsed(db: Session, bill: Bill, parsed: dict, context: dict | None = 
     action = parsed.get("action") or "add"
     items = [dict(entry) for entry in (parsed.get("items") or [])]
     # One catalogue query instead of two (active list + id map); same order as active_items.
-    every_item = list(db.scalars(select(Item).order_by(Item.name)).all())
+    from app.catalogue import shop_items
+
+    every_item = shop_items(db, acting_user_id(db))
     catalogue = [item for item in every_item if item.active == 1]
     by_id = {item.id: item for item in every_item}
     effects: list[dict] = []
@@ -1427,6 +1433,7 @@ def create_catalogue_item(
     if name not in clean_aliases:
         clean_aliases.insert(0, name)
     item = Item(
+        user_id=acting_user_id(db),
         slug=slugify(name, db),
         name=name.strip(),
         name_hi=(name_hi or "").strip(),

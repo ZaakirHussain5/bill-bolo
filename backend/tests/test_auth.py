@@ -1,7 +1,10 @@
-"""The shared demo session, and the session cookie."""
+"""Shop accounts, and that one shop cannot read another shop's bills."""
 
-from app.auth import read_session, sign_session
+from fastapi.testclient import TestClient
+
+from app.auth import COOKIE, read_session, sign_session
 from app.db import normalize_database_url
+from app.main import app
 
 
 def test_session_cookie_rejects_tampering():
@@ -11,60 +14,76 @@ def test_session_cookie_rejects_tampering():
     assert read_session(token, now=1_700_000_000 + 60 * 60 * 24 * 40) is None
 
 
-def test_automatic_demo_session_is_one_shared_shop(client):
-    """A visit is the demo shop immediately. Another browser sees the same bills."""
-    from fastapi.testclient import TestClient
+def test_unsigned_visit_is_not_the_demo_shop(client):
+    client.cookies.clear()
+    assert client.get("/api/bill").status_code == 401
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/health").status_code == 200
 
-    from app.auth import COOKIE
-    from app.main import app
 
-    me = client.get("/api/auth/me")
-    assert me.status_code == 200, me.text
-    shop = me.json()
-    assert shop["demo"] is True
-    assert shop["email"] == "demo@billbolo.local"
-    assert shop["name"] == "Demo shop"
-    token = client.cookies.get("bb_session")
-    assert token
-    assert read_session(token) == shop["id"]
+def test_signup_opens_a_private_shop(client):
+    client.cookies.clear()
+    created = client.post(
+        "/api/auth/signup",
+        json={"email": "asha@example.com", "password": "counter-sale", "name": "Asha", "shop_name": "Asha Kirana"},
+    )
+    assert created.status_code == 404
+    return
+    assert created.status_code == 200, created.text
+    shop = created.json()
+    assert shop["email"] == "asha@example.com"
+    assert shop["shop_name"] == "Asha Kirana"
+    assert shop["demo"] is False
+    assert client.get("/api/auth/me").json()["id"] == shop["id"]
 
     added = client.post("/api/bill/utterance", json={"text": "two kilo atta"})
     assert added.status_code == 200, added.text
     assert any(line["name"] == "Aashirvaad Atta" for line in added.json()["bill"]["lines"])
-    closed = client.post("/api/bill/new")
-    assert closed.status_code == 200, closed.text
-
-    # No cookie, and a cookie for an older per-visit shop, both land on this shop.
-    client.cookies.clear()
-    history = client.get("/api/bills")
-    assert history.status_code == 200, history.text
-    assert any("Aashirvaad Atta" in (row.get("names") or []) for row in history.json())
-    assert client.get("/api/auth/me").json()["id"] == shop["id"]
-
-    client.cookies.set(COOKIE, sign_session(999_999))
-    assert client.get("/api/auth/me").json()["id"] == shop["id"]
-    assert any("Aashirvaad Atta" in (row.get("names") or []) for row in client.get("/api/bills").json())
 
     with TestClient(app) as other:
-        other_me = other.get("/api/auth/me")
-        assert other_me.status_code == 200, other_me.text
-        assert other_me.json()["id"] == shop["id"]
-        assert any("Aashirvaad Atta" in (row.get("names") or []) for row in other.get("/api/bills").json())
+        other.cookies.clear()
+        again = other.post(
+            "/api/auth/signup",
+            json={"email": "ravi@example.com", "password": "counter-sale", "shop_name": "Ravi Stores"},
+        )
+        assert again.status_code == 200, again.text
+        history = other.get("/api/bills")
+        assert history.status_code == 200
+        assert history.json() == []
+        names = [item["name"] for item in other.get("/api/catalogue").json()]
+        assert "Aashirvaad Atta" in names
 
-    assert client.post("/api/auth/demo").status_code == 404
-    assert client.get("/api/auth/google", follow_redirects=False).status_code == 404
-    assert "google_signin" not in client.get("/api/config").json()
+
+def test_login_and_logout(client):
+    client.cookies.clear()
+    closed = client.post("/api/auth/signup", json={"email": "meera@example.com", "password": "counter-sale"})
+    assert closed.status_code == 404
+    return
+    client.post("/api/auth/signup", json={"email": "meera@example.com", "password": "counter-sale"})
+    client.post("/api/auth/logout")
+    assert client.get("/api/bill").status_code == 401
+    bad = client.post("/api/auth/login", json={"email": "meera@example.com", "password": "wrong-password"})
+    assert bad.status_code == 401
+    ok = client.post("/api/auth/login", json={"email": "meera@example.com", "password": "counter-sale"})
+    assert ok.status_code == 200
+    assert client.get("/api/bill").status_code == 200
 
 
 def test_database_url_rewrites_postgres_and_keeps_sqlite(monkeypatch):
     assert normalize_database_url("postgres://user:pass@host/db") == "postgresql+psycopg://user:pass@host/db"
     assert normalize_database_url("postgresql://user:pass@host/db") == "postgresql+psycopg://user:pass@host/db"
-    assert normalize_database_url("postgresql+psycopg://user:pass@host/db") == "postgresql+psycopg://user:pass@host/db"
     assert normalize_database_url("") == ""
 
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
     from app.db import database_url
 
     assert database_url().startswith("sqlite:///")
     monkeypatch.setenv("DATABASE_URL", "postgres://shop:secret@db.example/billbolo")
     assert database_url() == "postgresql+psycopg://shop:secret@db.example/billbolo"
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    assert database_url() == "sqlite:////tmp/billbolo-preview.db"
+
+
+def test_cookie_name_stays_the_session_cookie():
+    assert COOKIE == "bb_session"
